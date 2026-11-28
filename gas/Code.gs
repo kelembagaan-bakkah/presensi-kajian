@@ -19,6 +19,8 @@ const DEFAULT_CONFIG = [
   ['marbotToleransiMenit', 10, 'Marbot: dianggap terlambat bila melewati jam mulai lebih dari sekian menit'],
   ['marbotMaksJam', 9, 'Marbot: batas jam kerja yang dihitung per hari. Kelebihan tidak dihitung (0 = tanpa batas)'],
   ['marbotKeluarSetelahMenit', 5, 'Marbot: toleransi presensi keluar, sekian menit setelah sesi berakhir. Lewat dari itu dianggap lupa keluar'],
+  ['kbBuka', '12:30', 'Kajian bulanan: presensi (Mulai dan Selesai) dibuka pukul ini, WITA, format HH:mm'],
+  ['kbTutup', '14:30', 'Kajian bulanan: presensi ditutup pukul ini, WITA, format HH:mm'],
 ];
 
 /* ============ SETUP (aman dijalankan berulang) ============ */
@@ -34,7 +36,17 @@ function setup() {
   }
   const have = {};
   cfg.getDataRange().getValues().forEach(function (r, i) { if (r[0]) have[String(r[0]).trim()] = i + 1; });
-  DEFAULT_CONFIG.forEach(function (d) { if (!have[d[0]]) cfg.appendRow(d); });
+  DEFAULT_CONFIG.forEach(function (d) {
+    if (have[d[0]]) return;
+    if (d[0] === 'kbBuka' || d[0] === 'kbTutup') {
+      // Jam disimpan sebagai teks agar Sheets tidak mengubahnya menjadi nilai waktu
+      const r = cfg.getLastRow() + 1;
+      cfg.getRange(r, 2).setNumberFormat('@');
+      cfg.getRange(r, 1, 1, 3).setValues([d]);
+    } else {
+      cfg.appendRow(d);
+    }
+  });
   // Toleransi keluar bawaan sebelumnya 60 menit; aturan sekarang 5 menit
   if (have.marbotKeluarSetelahMenit && Number(cfg.getRange(have.marbotKeluarSetelahMenit, 2).getValue()) === 60) {
     cfg.getRange(have.marbotKeluarSetelahMenit, 2).setValue(5);
@@ -237,6 +249,8 @@ function readConfig_() {
     marbotToleransiMenit: num_(m.marbotToleransiMenit, 10),
     marbotMaksJam: num_(m.marbotMaksJam, 9),
     marbotKeluarSetelahMenit: num_(m.marbotKeluarSetelahMenit, 5),
+    kbBuka: hhmm_(m.kbBuka) || '12:30',
+    kbTutup: hhmm_(m.kbTutup) || '14:30',
   };
   if (!isFinite(cfg.latitude) || !isFinite(cfg.longitude)) throw new Error('Koordinat pada sheet Config tidak valid.');
   return cfg;
@@ -944,15 +958,19 @@ function marbotRiwayat_(tanggal) {
 
 /* ================================================================
  * KAJIAN BULANAN: peserta dari sheet Pegawai1 (header ID, Nama, Jabatan, PIN).
- * Satu kali presensi per peserta setiap bulan. Hasil per presensi masuk ke respon-kajian-bulanan,
+ * Presensi hanya diterima pada jam kbBuka sampai kbTutup (sheet Config, bawaan 12.30 sampai 14.30 WITA).
+ * Setiap peserta memilih jenis Mulai atau Selesai, masing-masing satu kali per bulan.
+ * Hasil per presensi masuk ke respon-kajian-bulanan (kolom Jenis; baris lama tanpa Jenis dianggap Mulai),
  * dan rekap-kajian-bulanan (matriks per tahun, Jan sampai Des) disusun ulang setiap ada presensi.
+ * Peserta dihitung Hadir pada bulan itu bila ada minimal satu presensi (Mulai atau Selesai).
  * Lokasi dan radius memakai pengaturan yang sama dengan kajian (sheet Config).
  * ================================================================ */
 const KB = { PESERTA: 'Pegawai1', RESPON: 'respon-kajian-bulanan', REKAP: 'rekap-kajian-bulanan' };
 const KB_HEADER_RESPON = [
   'Timestamp (WITA)', 'Bulan', 'Tanggal', 'Jam (WITA)', 'ID Pegawai', 'Nama', 'Jabatan',
-  'Latitude', 'Longitude', 'Akurasi (m)', 'Jarak (m)', 'Status',
+  'Latitude', 'Longitude', 'Akurasi (m)', 'Jarak (m)', 'Status', 'Jenis',
 ];
+const JENIS_KB = ['Mulai', 'Selesai'];
 const NAMA_BULAN = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
 const BULAN_SINGKAT = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 const KB_HEADER_REKAP = ['Tahun', 'ID Pegawai', 'Nama', 'Jabatan'].concat(BULAN_SINGKAT, ['Jumlah Hadir', 'Bulan Terlaksana', 'Persentase']);
@@ -987,6 +1005,9 @@ function sheetResponKB_(ss) {
     sh.getRange(1, 1, 1, KB_HEADER_RESPON.length).setValues([KB_HEADER_RESPON]).setFontWeight('bold');
     sh.setFrozenRows(1);
     sh.setColumnWidths(1, KB_HEADER_RESPON.length, 130);
+  } else if (String(sh.getRange(1, KB_HEADER_RESPON.length).getValue()).trim() === '') {
+    // Sheet dari versi sebelumnya: tambahkan kolom Jenis di ujung kanan
+    sh.getRange(1, KB_HEADER_RESPON.length).setValue('Jenis').setFontWeight('bold');
   }
   return sh;
 }
@@ -1034,12 +1055,13 @@ function kbBacaRespon_() {
   const sh = sheet_(KB.RESPON);
   const last = sh.getLastRow();
   if (last < 2) return [];
-  return sh.getRange(2, 1, last - 1, 7).getValues()
+  return sh.getRange(2, 1, last - 1, KB_HEADER_RESPON.length).getValues()
     .filter(function (r) { return r[4] !== '' && r[1] !== ''; })
     .map(function (r) {
       return {
         ts: r[0], bulan: text_(r[1], 'yyyy-MM'), tanggal: text_(r[2], 'yyyy-MM-dd'), jam: text_(r[3], 'HH:mm:ss'),
         id: String(r[4]).trim(), nama: String(r[5]), jabatan: String(r[6] || ''),
+        jenis: String(r[12] || '').trim() || 'Mulai', // baris lama (sebelum ada Jenis) = Mulai
       };
     });
 }
@@ -1052,24 +1074,40 @@ function labelBulan_(yyyyMM) {
 function kbInit_() {
   const bulan = waktuSekarang_().tanggal.slice(0, 7);
   const peserta = bacaPeserta_();
-  const sudah = {};
-  kbBacaRespon_().forEach(function (r) { if (r.bulan === bulan) sudah[r.id] = true; });
+  const sudah = {}, mulai = {}, selesai = {};
+  kbBacaRespon_().forEach(function (r) {
+    if (r.bulan !== bulan) return;
+    sudah[r.id] = true;
+    if (r.jenis === 'Selesai') selesai[r.id] = true; else mulai[r.id] = true;
+  });
   return {
     ok: true,
     config: readConfig_(),
     bulan: bulan,
     bulanLabel: labelBulan_(bulan),
     hadir: Object.keys(sudah).length,
+    mulai: Object.keys(mulai).length,
+    selesai: Object.keys(selesai).length,
     peserta: peserta.length,
   };
 }
 
 /** Presensi kajian bulanan: satu kali per peserta per bulan. Dipanggil dari doPost (sudah memegang lock). */
 function kbPresensi_(b) {
+  const jenis = String(b.jenis || '').trim();
+  if (JENIS_KB.indexOf(jenis) === -1) throw new Error('Jenis presensi tidak valid.');
+
   const lat = Number(b.lat), lng = Number(b.lng), akurasi = Number(b.akurasi);
   if (!isFinite(lat) || !isFinite(lng) || !isFinite(akurasi)) throw new Error('Data lokasi tidak valid.');
 
   const cfg = readConfig_();
+
+  // Jendela waktu presensi (WITA): dibuka tepat jam kbBuka, ditutup tepat jam kbTutup
+  const nowMin = Math.floor(waktuSekarang_().nowMin);
+  const jamBuka = toMin_(cfg.kbBuka), jamTutup = toMin_(cfg.kbTutup);
+  const rentang = cfg.kbBuka.replace(':', '.') + ' sampai ' + cfg.kbTutup.replace(':', '.') + ' WITA';
+  if (nowMin < jamBuka) throw new Error('Presensi kajian bulanan belum dibuka. Dibuka pukul ' + rentang + '.');
+  if (nowMin >= jamTutup) throw new Error('Presensi kajian bulanan sudah ditutup. Dibuka pukul ' + rentang + '.');
   const id = String(b.id || '').trim();
 
   const cache = CacheService.getScriptCache();
@@ -1099,14 +1137,14 @@ function kbPresensi_(b) {
   const jam = Utilities.formatDate(now, TZ, 'HH:mm:ss');
   const bulan = tanggal.slice(0, 7);
 
-  const ada = kbBacaRespon_().filter(function (r) { return r.bulan === bulan && r.id === id; })[0];
+  const ada = kbBacaRespon_().filter(function (r) { return r.bulan === bulan && r.id === id && r.jenis === jenis; })[0];
   if (ada) {
-    throw new Error('Anda sudah presensi kajian bulanan ' + labelBulan_(bulan) + ' pada ' + ada.tanggal + ' pukul ' +
-      ada.jam.slice(0, 5).replace(':', '.') + '.');
+    throw new Error('Anda sudah presensi ' + jenis.toLowerCase() + ' kajian bulanan ' + labelBulan_(bulan) + ' pada ' +
+      ada.tanggal + ' pukul ' + ada.jam.slice(0, 5).replace(':', '.') + '.');
   }
 
   const jarakBulat = Math.round(jarak * 10) / 10;
-  sheetResponKB_().appendRow([now, bulan, tanggal, jam, id, p.nama, p.jabatan, lat, lng, Math.round(akurasi), jarakBulat, 'Hadir']);
+  sheetResponKB_().appendRow([now, bulan, tanggal, jam, id, p.nama, p.jabatan, lat, lng, Math.round(akurasi), jarakBulat, 'Hadir', jenis]);
 
   try {
     bangunRekapKajianBulanan_();
@@ -1114,7 +1152,7 @@ function kbPresensi_(b) {
     console.error('Rekap kajian bulanan gagal: ' + e.message);
   }
 
-  return { ok: true, data: { nama: p.nama, jabatan: p.jabatan, bulan: bulan, bulanLabel: labelBulan_(bulan), tanggal: tanggal, jam: jam, jarak: jarakBulat } };
+  return { ok: true, data: { nama: p.nama, jabatan: p.jabatan, jenis: jenis, bulan: bulan, bulanLabel: labelBulan_(bulan), tanggal: tanggal, jam: jam, jarak: jarakBulat } };
 }
 
 /**

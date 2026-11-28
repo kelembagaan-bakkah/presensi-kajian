@@ -17,7 +17,7 @@ export async function GET() {
   }
 }
 
-/** POST /api/kajian-bulanan { id, pin, lat, lng, akurasi } -> catat presensi kajian bulanan */
+/** POST /api/kajian-bulanan { id, pin, jenis, lat, lng, akurasi } -> catat presensi kajian bulanan */
 export async function POST(request) {
   if (!configured()) return notConfigured();
   try {
@@ -26,6 +26,7 @@ export async function POST(request) {
       action: "kb_presensi",
       id: b.id,
       pin: b.pin,
+      jenis: b.jenis,
       lat: b.lat,
       lng: b.lng,
       akurasi: b.akurasi,

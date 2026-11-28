@@ -4,7 +4,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Hero from "../../components/Hero";
 import LokasiCard from "../../components/LokasiCard";
 import useLokasi, { formatDistance } from "../../lib/useLokasi";
-import { fmtDate, fmtTime } from "../../lib/waktu";
+import { fmtDate, fmtTime, menitHariIni } from "../../lib/waktu";
+
+const JENIS = [
+  { value: "Mulai", hint: "Awal kajian" },
+  { value: "Selesai", hint: "Akhir kajian" },
+];
+
+const toMenit = (hhmm) => {
+  const [h, m] = String(hhmm).split(":").map(Number);
+  return h * 60 + m;
+};
+const tampilJam = (hhmm) => String(hhmm).replace(":", ".");
 
 const STORAGE_KEY = "presensi-kajian-bulanan:peserta";
 const CARI_DELAY_MS = 500; // jeda setelah berhenti mengetik PIN sebelum mencari nama
@@ -14,6 +25,7 @@ export default function Page() {
   const [pesertaId, setPesertaId] = useState("");
   const [pin, setPin] = useState("");
   const [cari, setCari] = useState({ state: "idle", peserta: [], error: "" });
+  const [jenis, setJenis] = useState("Mulai");
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState(null);
   const [now, setNow] = useState(null);
@@ -39,7 +51,7 @@ export default function Page() {
       setBoot({
         state: "ready",
         config: data.config,
-        ringkas: { bulanLabel: data.bulanLabel, hadir: data.hadir, peserta: data.peserta },
+        ringkas: { bulanLabel: data.bulanLabel, hadir: data.hadir, mulai: data.mulai, selesai: data.selesai, peserta: data.peserta },
         error: "",
       });
     } catch (e) {
@@ -86,7 +98,19 @@ export default function Page() {
     return () => clearTimeout(timer);
   }, [pin]);
 
-  const blocker = pin.length < 4
+  /* Jendela presensi (WITA). Server tetap yang memutuskan; ini hanya untuk tampilan. */
+  const buka = cfg?.kbBuka || "12:30";
+  const tutup = cfg?.kbTutup || "14:30";
+  const rentang = `${tampilJam(buka)} sampai ${tampilJam(tutup)} WITA`;
+  const menit = now ? Math.floor(menitHariIni(now)) : null;
+  const jendela =
+    menit === null || !cfg ? "unknown" : menit < toMenit(buka) ? "belum" : menit >= toMenit(tutup) ? "tutup" : "buka";
+
+  const blocker = jendela === "belum"
+    ? `Presensi belum dibuka. Dibuka pukul ${rentang}.`
+    : jendela === "tutup"
+    ? `Presensi sudah ditutup. Dibuka pukul ${rentang}.`
+    : pin.length < 4
     ? "Masukkan PIN Anda."
     : cari.state === "loading"
     ? "Mencari nama sesuai PIN…"
@@ -115,14 +139,14 @@ export default function Page() {
       const res = await fetch("/api/kajian-bulanan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: pesertaId, pin, lat: geo.pos.lat, lng: geo.pos.lng, akurasi: geo.pos.acc }),
+        body: JSON.stringify({ id: pesertaId, pin, jenis, lat: geo.pos.lat, lng: geo.pos.lng, akurasi: geo.pos.acc }),
       });
       const data = await res.json();
       if (!data.ok) throw new Error(data.error || "Presensi belum bisa dicatat.");
       const x = data.data;
       setNotice({
         type: "ok",
-        title: `Presensi kajian bulanan ${x.bulanLabel} tercatat`,
+        title: `Presensi ${jenis.toLowerCase()} kajian bulanan ${x.bulanLabel} tercatat`,
         detail: `${x.nama} pada ${x.tanggal} pukul ${x.jam} WITA, ${formatDistance(x.jarak)} m dari titik kajian.`,
       });
       setPin("");
@@ -159,10 +183,44 @@ export default function Page() {
         <LokasiCard cfg={cfg} lokasi={lokasi} />
 
         <form className="panel form" onSubmit={onSubmit} noValidate>
-          <p className="sesi-now">
+          <p className={`sesi-now${jendela === "belum" || jendela === "tutup" ? " none" : ""}`}>
             <strong>{r ? `Kajian bulan ${r.bulanLabel}` : "Kajian bulanan"}</strong>
-            <span>Presensi satu kali untuk setiap peserta pada setiap bulan.</span>
+            <span>
+              {jendela === "buka"
+                ? `Presensi sedang dibuka sampai pukul ${tampilJam(tutup)} WITA.`
+                : jendela === "belum"
+                ? `Presensi belum dibuka. Dibuka pukul ${rentang}.`
+                : jendela === "tutup"
+                ? `Presensi sudah ditutup. Dibuka pukul ${rentang}.`
+                : `Presensi dibuka pukul ${rentang}.`}{" "}
+              Mulai dan Selesai masing-masing satu kali per bulan.
+            </span>
           </p>
+
+          <fieldset className="field">
+            <legend>Jenis presensi</legend>
+            <div className="choice">
+              {JENIS.map((j) => (
+                <label key={j.value}>
+                  <input
+                    type="radio"
+                    name="jenis"
+                    value={j.value}
+                    checked={jenis === j.value}
+                    onChange={() => {
+                      setJenis(j.value);
+                      setNotice(null);
+                    }}
+                  />
+                  <span className="tile">
+                    <i className="dot" aria-hidden="true" />
+                    <strong>{j.value}</strong>
+                    <small>{j.hint}</small>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
 
           <div className="field">
             <label htmlFor="pin">PIN</label>
@@ -209,7 +267,7 @@ export default function Page() {
           )}
 
           <button type="submit" className="primary" disabled={!canSubmit}>
-            {sending ? "Mencatat…" : "Catat presensi kajian bulanan"}
+            {sending ? "Mencatat…" : `Catat presensi ${jenis.toLowerCase()}`}
           </button>
           {blocker && boot.state === "ready" && <p className="blocker">{blocker}</p>}
 
@@ -249,7 +307,9 @@ export default function Page() {
             >
               <i style={{ width: `${persen}%` }} />
             </div>
-            <p className="caption">Rekap lengkap per bulan ada di sheet rekap-kajian-bulanan.</p>
+            <p className="caption">
+              Mulai: {r.mulai ?? 0} peserta, Selesai: {r.selesai ?? 0} peserta. Rekap lengkap per bulan ada di sheet rekap-kajian-bulanan.
+            </p>
           </section>
         </div>
       )}

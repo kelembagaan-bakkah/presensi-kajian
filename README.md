@@ -91,14 +91,14 @@ Pencarian nama dibatasi 10 percobaan PIN yang tidak cocok per 10 menit per alama
 
 Presensi untuk kajian yang diadakan sebulan sekali. Pesertanya adalah sheet **Pegawai1**, bukan sheet Pegawai.
 
-Alur: isi **PIN**, nama peserta yang cocok tampil otomatis (nama peserta lain tidak ditampilkan), pastikan lokasi sesuai, lalu **Catat presensi kajian bulanan**. Lokasi dan radius memakai pengaturan yang sama dengan kajian (sheet Config). Setiap peserta hanya bisa presensi **satu kali per bulan**; presensi kedua pada bulan yang sama ditolak dan menampilkan tanggal serta jam presensi sebelumnya. Pencarian nama dibatasi 10 percobaan PIN yang tidak cocok per 10 menit per IP, sama seperti kajian pegawai.
+Alur: pilih jenis presensi **Mulai** atau **Selesai**, isi **PIN**, nama peserta yang cocok tampil otomatis (nama peserta lain tidak ditampilkan), pastikan lokasi sesuai, lalu **Catat presensi**. Lokasi dan radius memakai pengaturan yang sama dengan kajian (sheet Config). Presensi hanya diterima pada **pukul 12.30 sampai 14.30 WITA** (dibuka tepat 12.30, ditutup tepat 14.30); di luar jam itu tombol dinonaktifkan dan server menolak. Jam ini bisa diubah lewat kunci `kbBuka` dan `kbTutup` di sheet Config (format `HH:mm`). Setiap peserta hanya bisa presensi **Mulai satu kali dan Selesai satu kali per bulan**; presensi ganda untuk jenis yang sama ditolak dan menampilkan tanggal serta jam presensi sebelumnya. Pencarian nama dibatasi 10 percobaan PIN yang tidak cocok per 10 menit per IP, sama seperti kajian pegawai.
 
 Tiga sheet yang dipakai:
 
 - **Pegawai1** (peserta): header `ID`, `Nama`, `Jabatan`, `PIN`. Kolom dibaca berdasarkan nama header, jadi urutan kolom bebas. Kolom `Nama` dan `PIN` wajib ada; `ID` dan `Jabatan` boleh kosong (bila `ID` kosong, nama dipakai sebagai ID). Peserta tanpa PIN tetap muncul di rekap tetapi belum bisa presensi. Bila sheet ini belum ada, `setup()` membuatnya dengan dua baris contoh; bila sudah ada, isinya tidak diubah. Kolom PIN sebaiknya berformat teks.
-- **respon-kajian-bulanan** (hasil respon): satu baris per presensi, kolom `Timestamp (WITA)`, `Bulan`, `Tanggal`, `Jam (WITA)`, `ID Pegawai`, `Nama`, `Jabatan`, `Latitude`, `Longitude`, `Akurasi (m)`, `Jarak (m)`, `Status`.
+- **respon-kajian-bulanan** (hasil respon): satu baris per presensi, kolom `Timestamp (WITA)`, `Bulan`, `Tanggal`, `Jam (WITA)`, `ID Pegawai`, `Nama`, `Jabatan`, `Latitude`, `Longitude`, `Akurasi (m)`, `Jarak (m)`, `Status`, `Jenis` (Mulai atau Selesai). Baris lama tanpa `Jenis` dianggap Mulai.
 - **rekap-kajian-bulanan** (rekap): satu blok per tahun. Baris per peserta, kolom `Jan` sampai `Des`, lalu `Jumlah Hadir`, `Bulan Terlaksana`, dan `Persentase`, dengan baris **JUMLAH HADIR** di akhir tiap tahun. Isi sel bulan:
-  - `Hadir`: peserta presensi pada bulan itu.
+  - `Hadir`: peserta presensi (Mulai atau Selesai) pada bulan itu.
   - `Tidak hadir`: bulan sudah lewat, kajiannya terlaksana (ada peserta yang presensi), tetapi peserta ini tidak.
   - `Belum hadir`: bulan berjalan dan peserta belum presensi.
   - kosong: bulan tanpa kajian (belum ada yang presensi).
@@ -107,6 +107,8 @@ Tiga sheet yang dipakai:
 Rekap disusun ulang otomatis setiap ada presensi. Bila Anda mengubah isi Pegawai1 atau mengedit sheet respon secara manual, jalankan fungsi `bangunUlangRekapKajianBulanan` dari editor Apps Script. Jangan mengetik langsung di sheet rekap karena isinya akan ditimpa saat disusun ulang.
 
 ## Memperbarui dari versi sebelumnya
+
+Update kajian bulanan jam 12.30 sampai 14.30 dengan Mulai/Selesai: tempel `gas/Code.gs` terbaru, jalankan `setup()` (menambah kunci Config `kbBuka`, `kbTutup` dan kolom `Jenis` di respon-kajian-bulanan, data lama aman), lalu **Deploy > Manage deployments > Edit > New version** sebelum men-deploy Next.js.
 
 1. Ganti isi Apps Script dengan `gas/Code.gs` terbaru, lalu jalankan `setup()` sekali lagi. Fungsi ini menambah kunci Config baru, membuat sheet Marbot, JadwalMarbot, dan PresensiMarbot, serta mengubah `maxAkurasi` dari 50 menjadi 100 bila masih nilai lama. Data yang sudah ada tidak dihapus.
    `setup()` menulis ulang sheet **JadwalMarbot** dengan jadwal bawaan di atas satu kali setiap jadwal bawaan diganti versi (termasuk pada pembaruan ini). Perubahan jadwal yang Anda buat manual di sheet itu akan tertimpa saat itu, jadi catat dulu bila perlu; setelahnya `setup()` tidak menimpa lagi. Kunci `marbotMaksJam` ditambahkan otomatis ke sheet Config. Sheet **PresensiMarbot** hanya diubah header-nya (kolom G menjadi `Kegiatan`, kolom O `Shift`, dan kolom P sampai T untuk data keluar ditambahkan); data presensi lama tetap ada. Kolom U (`Status Keluar`) ditambahkan. Kunci `marbotKeluarSetelahMenit` ditambahkan ke Config; bila nilainya masih 60 dari versi sebelumnya, `setup()` mengubahnya menjadi 5. Kunci `marbotKeluarWajib` dari versi sebelumnya tidak dipakai lagi dan boleh dihapus. Setelah itu jalankan `bangunUlangRekapMarbot` bila ingin menyusun ulang sheet rekap.
