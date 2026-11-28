@@ -328,3 +328,11 @@ footer { max-width: 980px; margin: 0 auto; padding: 0 14px 20px; text-align: cen
 .dots i.h { background: var(--green); }
 .dots i.t { background: var(--warn-dot); }
 .dots i.o { opacity: 0.55; }
+
+/* ---------- Presensi kajian bulanan ---------- */
+.kb-ringkas h2 { margin: 0 0 4px; font-size: 1rem; }
+.kb-angka { margin: 0 0 8px; font-size: 0.9rem; }
+.kb-angka strong { font-size: 1.4rem; color: var(--green-deep); }
+.kb-bar { height: 10px; border-radius: 999px; background: #edf3ef; overflow: hidden; }
+.kb-bar i { display: block; height: 100%; background: var(--green); border-radius: 999px; transition: width 0.4s; }
+.kb-ringkas .caption { margin: 8px 0 0; }

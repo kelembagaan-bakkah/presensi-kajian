@@ -1,6 +1,7 @@
 /**
  * Backend Presensi Kajian Pegawai (Google Apps Script + Google Sheets).
  * Jalankan setup() satu kali (atau lagi setelah update kode) untuk menyiapkan sheet dan API_KEY.
+ * Modul: kajian pegawai (Mulai/Selesai), marbot masjid (masuk/keluar), dan kajian bulanan (satu presensi per bulan).
  */
 const TZ = 'Asia/Makassar'; // WITA (UTC+8). Semua tanggal dan jam presensi memakai zona ini.
 const SHEET = { CONFIG: 'Config', PEGAWAI: 'Pegawai', PRESENSI: 'Presensi' };
@@ -69,6 +70,7 @@ function setup() {
   pr.getRange('C1').setValue('Jam (WITA)');
 
   setupMarbot_(ss);
+  setupKajianBulanan_(ss);
 
   const props = PropertiesService.getScriptProperties();
   if (!props.getProperty('API_KEY')) {
@@ -94,6 +96,7 @@ function doGet(e) {
     }
 
     if (p.action === 'marbot_init') return json_(marbotInit_());
+    if (p.action === 'kb_init') return json_(kbInit_());
 
     if (p.action === 'marbot_riwayat') {
       const tgl = /^\d{4}-\d{2}-\d{2}$/.test(p.tanggal || '')
@@ -116,6 +119,8 @@ function doPost(e) {
     assertKey_(b.key);
     if (b.action === 'marbot_presensi') return json_(marbotPresensi_(b));
     if (b.action === 'cari_pegawai') return json_(cariPegawai_(b));
+    if (b.action === 'kb_cari') return json_(cariPegawai_(b, { baca: bacaPeserta_, prefix: 'failkbcari_' }));
+    if (b.action === 'kb_presensi') return json_(kbPresensi_(b));
     if (b.action !== 'presensi') throw new Error('Aksi tidak dikenal.');
 
     const jenis = String(b.jenis);
@@ -249,21 +254,18 @@ function num_(v, def) {
  * Hanya PIN dengan panjang yang dipakai pegawai yang dihitung sebagai percobaan,
  * sehingga ketikan setengah jalan (mis. 4 dari 6 angka) tidak menghabiskan jatah.
  */
-function cariPegawai_(b) {
+function cariPegawai_(b, opsi) {
+  opsi = opsi || { baca: bacaPegawai_, prefix: 'failcari_' };
   const pin = String(b.pin || '').trim();
   if (!/^\d{4,8}$/.test(pin)) throw new Error('PIN harus 4 sampai 8 angka.');
 
   const client = String(b.client || 'anon').replace(/[^0-9a-zA-Z.:_-]/g, '').slice(0, 64) || 'anon';
   const cache = CacheService.getScriptCache();
-  const failKey = 'failcari_' + client;
+  const failKey = opsi.prefix + client;
   const fails = Number(cache.get(failKey) || 0);
   if (fails >= 10) throw new Error('Terlalu banyak percobaan PIN. Coba lagi dalam 10 menit.');
 
-  const rows = sheet_(SHEET.PEGAWAI).getDataRange().getValues().slice(1)
-    .filter(function (r) { return r[0] && r[1]; })
-    .map(function (r) {
-      return { id: String(r[0]).trim(), nama: String(r[1]).trim(), jabatan: String(r[2] || '').trim(), pin: String(r[3] || '').trim() };
-    });
+  const rows = opsi.baca();
 
   const cocok = rows.filter(function (r) { return r.pin === pin; });
   if (!cocok.length) {
@@ -274,6 +276,15 @@ function cariPegawai_(b) {
     ok: true,
     pegawai: cocok.map(function (r) { return { id: r.id, nama: r.nama, jabatan: r.jabatan }; }),
   };
+}
+
+/** Semua pegawai dari sheet Pegawai: [{ id, nama, jabatan, pin }]. */
+function bacaPegawai_() {
+  return sheet_(SHEET.PEGAWAI).getDataRange().getValues().slice(1)
+    .filter(function (r) { return r[0] && r[1]; })
+    .map(function (r) {
+      return { id: String(r[0]).trim(), nama: String(r[1]).trim(), jabatan: String(r[2] || '').trim(), pin: String(r[3] || '').trim() };
+    });
 }
 
 function findPegawai_(id) {
@@ -928,4 +939,256 @@ function marbotRiwayat_(tanggal) {
     jadwalMenit: tm.jadwalMenit,
     rows: rows,
   };
+}
+
+
+/* ================================================================
+ * KAJIAN BULANAN: peserta dari sheet Pegawai1 (header ID, Nama, Jabatan, PIN).
+ * Satu kali presensi per peserta setiap bulan. Hasil per presensi masuk ke respon-kajian-bulanan,
+ * dan rekap-kajian-bulanan (matriks per tahun, Jan sampai Des) disusun ulang setiap ada presensi.
+ * Lokasi dan radius memakai pengaturan yang sama dengan kajian (sheet Config).
+ * ================================================================ */
+const KB = { PESERTA: 'Pegawai1', RESPON: 'respon-kajian-bulanan', REKAP: 'rekap-kajian-bulanan' };
+const KB_HEADER_RESPON = [
+  'Timestamp (WITA)', 'Bulan', 'Tanggal', 'Jam (WITA)', 'ID Pegawai', 'Nama', 'Jabatan',
+  'Latitude', 'Longitude', 'Akurasi (m)', 'Jarak (m)', 'Status',
+];
+const NAMA_BULAN = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+const BULAN_SINGKAT = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+const KB_HEADER_REKAP = ['Tahun', 'ID Pegawai', 'Nama', 'Jabatan'].concat(BULAN_SINGKAT, ['Jumlah Hadir', 'Bulan Terlaksana', 'Persentase']);
+
+function setupKajianBulanan_(ss) {
+  const ps = ss.getSheetByName(KB.PESERTA) || ss.insertSheet(KB.PESERTA);
+  if (ps.getLastRow() === 0) {
+    ps.getRange('D:D').setNumberFormat('@'); // PIN sebagai teks
+    ps.getRange(1, 1, 3, 4).setValues([
+      ['ID', 'Nama', 'Jabatan', 'PIN'],
+      ['K001', 'Contoh Peserta 1', 'Guru', '1111'],
+      ['K002', 'Contoh Peserta 2', 'Staf', '2222'],
+    ]);
+    ps.setFrozenRows(1);
+  }
+  sheetResponKB_(ss);
+  sheetRekapKB_(ss);
+  try {
+    bangunRekapKajianBulanan_();
+  } catch (e) {
+    Logger.log('Rekap kajian bulanan belum bisa disusun: ' + e.message);
+  }
+}
+
+function sheetResponKB_(ss) {
+  ss = ss || SpreadsheetApp.getActiveSpreadsheet();
+  var sh = ss.getSheetByName(KB.RESPON);
+  if (!sh) sh = ss.insertSheet(KB.RESPON);
+  if (sh.getLastRow() === 0) {
+    sh.getRange('A:A').setNumberFormat('yyyy-mm-dd hh:mm:ss');
+    sh.getRange('B:E').setNumberFormat('@');
+    sh.getRange(1, 1, 1, KB_HEADER_RESPON.length).setValues([KB_HEADER_RESPON]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    sh.setColumnWidths(1, KB_HEADER_RESPON.length, 130);
+  }
+  return sh;
+}
+
+function sheetRekapKB_(ss) {
+  ss = ss || SpreadsheetApp.getActiveSpreadsheet();
+  var sh = ss.getSheetByName(KB.REKAP);
+  if (!sh) sh = ss.insertSheet(KB.REKAP);
+  if (sh.getLastRow() === 0) {
+    sh.getRange('B:B').setNumberFormat('@');
+    sh.getRange(1, 1, 1, KB_HEADER_REKAP.length).setValues([KB_HEADER_REKAP]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    sh.setFrozenColumns(3);
+    sh.setColumnWidth(3, 200);
+  }
+  return sh;
+}
+
+/** Peserta kajian bulanan dari sheet Pegawai1: [{ id, nama, jabatan, pin }]. Kolom dibaca berdasarkan nama header. */
+function bacaPeserta_() {
+  const vals = sheet_(KB.PESERTA).getDataRange().getValues();
+  const head = (vals[0] || []).map(function (h) { return String(h).trim().toLowerCase(); });
+  const cari = function (names) {
+    for (var i = 0; i < names.length; i++) { const x = head.indexOf(names[i]); if (x >= 0) return x; }
+    return -1;
+  };
+  const cNama = cari(['nama', 'nama pegawai', 'nama lengkap', 'nama peserta']);
+  const cPin = cari(['pin']);
+  if (cNama < 0 || cPin < 0) {
+    throw new Error('Sheet "' + KB.PESERTA + '" harus memiliki header kolom Nama dan PIN (disarankan: ID, Nama, Jabatan, PIN).');
+  }
+  const cId = cari(['id', 'id pegawai', 'nip']);
+  const cJab = cari(['jabatan']);
+  return vals.slice(1)
+    .filter(function (r) { return String(r[cNama]).trim(); })
+    .map(function (r) {
+      const nama = String(r[cNama]).trim();
+      const id = cId >= 0 ? String(r[cId]).trim() : '';
+      return { id: id || nama, nama: nama, jabatan: cJab >= 0 ? String(r[cJab] || '').trim() : '', pin: String(r[cPin] || '').trim() };
+    });
+}
+
+/** Semua baris respon: [{ ts, bulan, tanggal, jam, id, nama, jabatan }]. */
+function kbBacaRespon_() {
+  const sh = sheet_(KB.RESPON);
+  const last = sh.getLastRow();
+  if (last < 2) return [];
+  return sh.getRange(2, 1, last - 1, 7).getValues()
+    .filter(function (r) { return r[4] !== '' && r[1] !== ''; })
+    .map(function (r) {
+      return {
+        ts: r[0], bulan: text_(r[1], 'yyyy-MM'), tanggal: text_(r[2], 'yyyy-MM-dd'), jam: text_(r[3], 'HH:mm:ss'),
+        id: String(r[4]).trim(), nama: String(r[5]), jabatan: String(r[6] || ''),
+      };
+    });
+}
+
+function labelBulan_(yyyyMM) {
+  const t = String(yyyyMM).split('-');
+  return NAMA_BULAN[Number(t[1]) - 1] + ' ' + t[0];
+}
+
+function kbInit_() {
+  const bulan = waktuSekarang_().tanggal.slice(0, 7);
+  const peserta = bacaPeserta_();
+  const sudah = {};
+  kbBacaRespon_().forEach(function (r) { if (r.bulan === bulan) sudah[r.id] = true; });
+  return {
+    ok: true,
+    config: readConfig_(),
+    bulan: bulan,
+    bulanLabel: labelBulan_(bulan),
+    hadir: Object.keys(sudah).length,
+    peserta: peserta.length,
+  };
+}
+
+/** Presensi kajian bulanan: satu kali per peserta per bulan. Dipanggil dari doPost (sudah memegang lock). */
+function kbPresensi_(b) {
+  const lat = Number(b.lat), lng = Number(b.lng), akurasi = Number(b.akurasi);
+  if (!isFinite(lat) || !isFinite(lng) || !isFinite(akurasi)) throw new Error('Data lokasi tidak valid.');
+
+  const cfg = readConfig_();
+  const id = String(b.id || '').trim();
+
+  const cache = CacheService.getScriptCache();
+  const failKey = 'failkb_' + id;
+  const fails = Number(cache.get(failKey) || 0);
+  if (fails >= 5) throw new Error('Terlalu banyak PIN salah. Coba lagi dalam 10 menit.');
+
+  const p = bacaPeserta_().filter(function (x) { return x.id === id; })[0];
+  if (!p || !p.pin || p.pin !== String(b.pin || '').trim()) {
+    cache.put(failKey, String(fails + 1), 600);
+    throw new Error('Nama atau PIN tidak sesuai.');
+  }
+  cache.remove(failKey);
+
+  if (akurasi > cfg.maxAkurasi) {
+    throw new Error('Akurasi GPS ±' + Math.round(akurasi) + ' m belum cukup (maksimal ' + cfg.maxAkurasi +
+      ' m). Pindah ke area terbuka lalu coba lagi.');
+  }
+  const batas = cfg.radiusMeter + cfg.toleransiMeter;
+  const jarak = haversine_(cfg.latitude, cfg.longitude, lat, lng);
+  if (jarak > batas) {
+    throw new Error('Anda berada ' + Math.round(jarak) + ' m dari ' + cfg.namaLokasi + '. Batas presensi ' + batas + ' m.');
+  }
+
+  const now = new Date();
+  const tanggal = Utilities.formatDate(now, TZ, 'yyyy-MM-dd');
+  const jam = Utilities.formatDate(now, TZ, 'HH:mm:ss');
+  const bulan = tanggal.slice(0, 7);
+
+  const ada = kbBacaRespon_().filter(function (r) { return r.bulan === bulan && r.id === id; })[0];
+  if (ada) {
+    throw new Error('Anda sudah presensi kajian bulanan ' + labelBulan_(bulan) + ' pada ' + ada.tanggal + ' pukul ' +
+      ada.jam.slice(0, 5).replace(':', '.') + '.');
+  }
+
+  const jarakBulat = Math.round(jarak * 10) / 10;
+  sheetResponKB_().appendRow([now, bulan, tanggal, jam, id, p.nama, p.jabatan, lat, lng, Math.round(akurasi), jarakBulat, 'Hadir']);
+
+  try {
+    bangunRekapKajianBulanan_();
+  } catch (e) {
+    console.error('Rekap kajian bulanan gagal: ' + e.message);
+  }
+
+  return { ok: true, data: { nama: p.nama, jabatan: p.jabatan, bulan: bulan, bulanLabel: labelBulan_(bulan), tanggal: tanggal, jam: jam, jarak: jarakBulat } };
+}
+
+/**
+ * Susun ulang sheet rekap-kajian-bulanan dari Pegawai1 dan respon-kajian-bulanan.
+ * Satu blok per tahun: baris per peserta, kolom Jan sampai Des, lalu baris JUMLAH HADIR.
+ * Sel bulan: Hadir; Tidak hadir (bulan yang sudah lewat dan kajiannya terlaksana, yaitu ada yang presensi);
+ * Belum hadir (bulan berjalan); kosong (bulan tanpa kajian). Persentase = Jumlah Hadir / Bulan Terlaksana.
+ */
+function bangunRekapKajianBulanan_() {
+  const respon = kbBacaRespon_();
+  const peserta = bacaPeserta_();
+  const w = waktuSekarang_();
+  const tahunIni = Number(w.tanggal.slice(0, 4)), bulanIni = Number(w.tanggal.slice(5, 7));
+
+  const hadirMap = {}, terlaksana = {}, tahunSet = {};
+  tahunSet[tahunIni] = true;
+  respon.forEach(function (r) {
+    const t = Number(r.bulan.slice(0, 4)), m = Number(r.bulan.slice(5, 7));
+    if (!t || !m) return;
+    tahunSet[t] = true;
+    (terlaksana[t] = terlaksana[t] || {})[m] = true;
+    const k = t + '|' + r.id;
+    (hadirMap[k] = hadirMap[k] || {})[m] = true;
+  });
+
+  const orang = peserta.map(function (p) { return { id: p.id, nama: p.nama, jabatan: p.jabatan }; });
+  const ada = {};
+  orang.forEach(function (o) { ada[o.id] = true; });
+  respon.forEach(function (r) { // peserta yang pernah presensi tetapi sudah tidak ada di Pegawai1
+    if (!ada[r.id]) { ada[r.id] = true; orang.push({ id: r.id, nama: r.nama, jabatan: r.jabatan }); }
+  });
+
+  const rows = [], totalIdx = [];
+  Object.keys(tahunSet).map(Number).sort(function (a, b) { return a - b; }).forEach(function (t) {
+    const ter = terlaksana[t] || {};
+    const nTer = Object.keys(ter).length;
+    const perBulan = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    orang.forEach(function (o) {
+      const h = hadirMap[t + '|' + o.id] || {};
+      var hadir = 0;
+      const sel = [];
+      for (var m = 1; m <= 12; m++) {
+        if (h[m]) { sel.push('Hadir'); hadir++; perBulan[m - 1]++; }
+        else if (ter[m]) sel.push((t < tahunIni || (t === tahunIni && m < bulanIni)) ? 'Tidak hadir' : 'Belum hadir');
+        else sel.push('');
+      }
+      rows.push([t, o.id, o.nama, o.jabatan].concat(sel, [hadir, nTer, nTer ? hadir / nTer : '']));
+    });
+    totalIdx.push(rows.length);
+    rows.push([t, '', 'JUMLAH HADIR', ''].concat(perBulan, [perBulan.reduce(function (a, b) { return a + b; }, 0), nTer, '']));
+  });
+
+  const sh = sheetRekapKB_();
+  const n = KB_HEADER_REKAP.length;
+  const last = sh.getLastRow();
+  if (last >= 2) sh.getRange(2, 1, last - 1, n).clear();
+  if (rows.length) {
+    sh.getRange(2, 2, rows.length, 1).setNumberFormat('@');
+    sh.getRange(2, n, rows.length, 1).setNumberFormat('0%');
+    sh.getRange(2, 1, rows.length, n).setValues(rows);
+    totalIdx.forEach(function (i) {
+      sh.getRange(2 + i, 1, 1, n).setFontWeight('bold').setBackground('#e8f5ec');
+    });
+  }
+  return rows.length;
+}
+
+/** Jalankan dari editor Apps Script untuk menyusun ulang rekap (mis. setelah mengubah Pegawai1 atau data respon). */
+function bangunUlangRekapKajianBulanan() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    return bangunRekapKajianBulanan_();
+  } finally {
+    lock.releaseLock();
+  }
 }

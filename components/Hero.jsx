@@ -2,6 +2,7 @@ import Link from "next/link";
 
 const TABS = [
   { key: "kajian", href: "/", label: "Kajian pegawai" },
+  { key: "bulanan", href: "/kajian-bulanan", label: "Kajian bulanan" },
   { key: "marbot", href: "/marbot", label: "Marbot masjid" },
 ];
 
