@@ -315,7 +315,7 @@ export default function MarbotPage() {
               maxLength={8}
               value={pin}
               onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))}
-              placeholder="Minimal 4 angka"
+              placeholder="Masukan 6 Digit Awal ID Pegawai"
             />
           </div>
 
