@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
-import { configured, gasGet, gasPost } from "../../../lib/gas";
+import { configured, gasGet, gasPost, gasResponse } from "../../../lib/gas";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
 
 const notConfigured = () =>
   NextResponse.json({ ok: false, error: "Server belum dikonfigurasi (GAS_URL / API_KEY)." }, { status: 500 });
@@ -17,7 +18,7 @@ export async function GET(request) {
     const tanggal = sp.get("tanggal") || "";
     if (isRiwayat && /^\d{4}-\d{2}-\d{2}$/.test(tanggal)) params.tanggal = tanggal;
     const data = await gasGet(params);
-    return NextResponse.json(data, { status: data.ok ? 200 : 502 });
+    return gasResponse(NextResponse, data, 502);
   } catch {
     return NextResponse.json({ ok: false, error: "Tidak dapat terhubung ke spreadsheet." }, { status: 502 });
   }
@@ -27,16 +28,19 @@ export async function POST(request) {
   if (!configured()) return notConfigured();
   try {
     const b = await request.json();
-    const data = await gasPost({
-      action: "marbot_presensi",
-      jenis: b.jenis === "keluar" ? "keluar" : "masuk",
-      id: b.id,
-      pin: b.pin,
-      lat: b.lat,
-      lng: b.lng,
-      akurasi: b.akurasi,
-    });
-    return NextResponse.json(data, { status: data.ok ? 200 : 400 });
+    const data = await gasPost(
+      {
+        action: "marbot_presensi",
+        jenis: b.jenis === "keluar" ? "keluar" : "masuk",
+        id: b.id,
+        pin: b.pin,
+        lat: b.lat,
+        lng: b.lng,
+        akurasi: b.akurasi,
+      },
+      { write: true }
+    );
+    return gasResponse(NextResponse, data, 400);
   } catch {
     return NextResponse.json(
       { ok: false, error: "Presensi gagal dikirim. Periksa koneksi lalu coba lagi." },

@@ -106,9 +106,20 @@ Tiga sheet yang dipakai:
 
 Rekap disusun ulang otomatis setiap ada presensi. Bila Anda mengubah isi Pegawai1 atau mengedit sheet respon secara manual, jalankan fungsi `bangunUlangRekapKajianBulanan` dari editor Apps Script. Jangan mengetik langsung di sheet rekap karena isinya akan ditimpa saat disusun ulang.
 
+## Ketahanan saat trafik tinggi
+
+Apps Script membatasi sekitar 30 eksekusi bersamaan; di atas itu Google mengembalikan error 503. Untuk menghindarinya:
+
+- **Aksi baca tidak antre di lock.** Pencarian nama lewat PIN (`cari_pegawai`, `kb_cari`) tidak lagi memakai lock global. Hanya aksi yang menulis sheet yang memakai lock, dan bila lock tidak didapat dalam 20 detik, Apps Script membalas `busy` (belum ada yang tertulis) lalu Next.js mencoba lagi sendiri.
+- **Cache di Apps Script** (CacheService): Config 60 detik, daftar Pegawai dan Pegawai1 120 detik, riwayat per tanggal 30 detik (dihapus otomatis saat ada presensi baru), ringkasan kajian bulanan 15 detik. Bila Anda mengubah Config, PIN, atau daftar pegawai dan ingin langsung berlaku, jalankan fungsi `bersihkanCache` dari editor Apps Script; kalau tidak, perubahan berlaku dalam maksimal 2 menit.
+- **Rekap kajian bulanan tidak disusun saat presensi.** Dulu setiap presensi menyusun ulang seluruh rekap sambil memegang lock, sehingga antrean menumpuk. Sekarang presensi hanya menandai, dan pemicu per menit (`bangunRekapKBBerkala`, dipasang oleh `setup()`) menyusunnya. Rekap bisa terlambat sampai sekitar 1 menit. Jika pemicu belum terpasang, jalankan `pasangPemicuRekapKB` dari editor dan izinkan aksesnya.
+- **Cache CDN Vercel** untuk konfigurasi (60 detik), riwayat penyegaran otomatis (15 detik, dengan jitter waktu antar klien), dan ringkasan kajian bulanan saat halaman dibuka (10 detik). Setelah peserta mencatat presensi, riwayat dan ringkasan diminta tanpa cache sehingga langsung terlihat.
+- **Percobaan ulang di Next.js** (`lib/gas.js`): maksimal 3 kali dengan jeda bertambah dan acak, batas waktu 9 detik per percobaan. Aksi baca diulang untuk 429, 5xx, dan halaman error Google. Aksi tulis hanya diulang bila pasti belum diproses (429, 503, atau `busy`), supaya presensi tidak tercatat ganda. Bila akhirnya tetap sibuk, peserta melihat pesan "Server sedang ramai. Coba lagi dalam beberapa detik." dan boleh menekan tombol lagi.
+- `maxDuration` 30 detik di setiap route API agar fungsi Vercel tidak terputus saat menunggu antrean.
+
 ## Memperbarui dari versi sebelumnya
 
-Update kajian bulanan jam 12.30 sampai 14.30 dengan Mulai/Selesai: tempel `gas/Code.gs` terbaru, jalankan `setup()` (menambah kunci Config `kbBuka`, `kbTutup` dan kolom `Jenis` di respon-kajian-bulanan, data lama aman), lalu **Deploy > Manage deployments > Edit > New version** sebelum men-deploy Next.js.
+Update kajian bulanan jam 12.30 sampai 14.30 dengan Mulai/Selesai serta perbaikan trafik tinggi: tempel `gas/Code.gs` terbaru, jalankan `setup()` (menambah kunci Config `kbBuka`, `kbTutup`, kolom `Jenis` di respon-kajian-bulanan, dan pemicu rekap per menit; data lama aman; setujui izin pemicu bila diminta), lalu **Deploy > Manage deployments > Edit > New version** sebelum men-deploy Next.js.
 
 1. Ganti isi Apps Script dengan `gas/Code.gs` terbaru, lalu jalankan `setup()` sekali lagi. Fungsi ini menambah kunci Config baru, membuat sheet Marbot, JadwalMarbot, dan PresensiMarbot, serta mengubah `maxAkurasi` dari 50 menjadi 100 bila masih nilai lama. Data yang sudah ada tidak dihapus.
    `setup()` menulis ulang sheet **JadwalMarbot** dengan jadwal bawaan di atas satu kali setiap jadwal bawaan diganti versi (termasuk pada pembaruan ini). Perubahan jadwal yang Anda buat manual di sheet itu akan tertimpa saat itu, jadi catat dulu bila perlu; setelahnya `setup()` tidak menimpa lagi. Kunci `marbotMaksJam` ditambahkan otomatis ke sheet Config. Sheet **PresensiMarbot** hanya diubah header-nya (kolom G menjadi `Kegiatan`, kolom O `Shift`, dan kolom P sampai T untuk data keluar ditambahkan); data presensi lama tetap ada. Kolom U (`Status Keluar`) ditambahkan. Kunci `marbotKeluarSetelahMenit` ditambahkan ke Config; bila nilainya masih 60 dari versi sebelumnya, `setup()` mengubahnya menjadi 5. Kunci `marbotKeluarWajib` dari versi sebelumnya tidak dipakai lagi dan boleh dihapus. Setelah itu jalankan `bangunUlangRekapMarbot` bila ingin menyusun ulang sheet rekap.

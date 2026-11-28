@@ -104,7 +104,7 @@ function doGet(e) {
       const tanggal = /^\d{4}-\d{2}-\d{2}$/.test(p.tanggal || '')
         ? p.tanggal
         : Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
-      return json_({ ok: true, tanggal: tanggal, rows: riwayat_(tanggal) });
+      return json_({ ok: true, tanggal: tanggal, rows: cached_('riw_' + tanggal, 30, function () { return riwayat_(tanggal); }) });
     }
 
     if (p.action === 'marbot_init') return json_(marbotInit_());
@@ -123,73 +123,30 @@ function doGet(e) {
   }
 }
 
+/**
+ * Aksi baca (cari nama lewat PIN) tidak memakai lock dan tidak menulis sheet, sehingga tidak antre
+ * di belakang presensi. Hanya aksi tulis yang memakai lock, dan lock dipegang sesingkat mungkin.
+ * Bila lock tidak didapat, respons membawa busy:true supaya Next.js mencoba lagi (belum ada yang tertulis).
+ */
 function doPost(e) {
-  const lock = LockService.getScriptLock();
+  var b;
   try {
-    lock.waitLock(15000);
-    const b = JSON.parse(e.postData.contents);
+    b = JSON.parse(e.postData.contents);
     assertKey_(b.key);
-    if (b.action === 'marbot_presensi') return json_(marbotPresensi_(b));
     if (b.action === 'cari_pegawai') return json_(cariPegawai_(b));
     if (b.action === 'kb_cari') return json_(cariPegawai_(b, { baca: bacaPeserta_, prefix: 'failkbcari_' }));
-    if (b.action === 'kb_presensi') return json_(kbPresensi_(b));
-    if (b.action !== 'presensi') throw new Error('Aksi tidak dikenal.');
+  } catch (err) {
+    return json_({ ok: false, error: err.message });
+  }
 
-    const jenis = String(b.jenis);
-    if (JENIS_VALID.indexOf(jenis) === -1) throw new Error('Jenis presensi tidak valid.');
-
-    const lat = Number(b.lat), lng = Number(b.lng), akurasi = Number(b.akurasi);
-    if (!isFinite(lat) || !isFinite(lng) || !isFinite(akurasi)) throw new Error('Data lokasi tidak valid.');
-
-    const cfg = readConfig_();
-    const id = String(b.id || '').trim();
-
-    // Batasi percobaan PIN salah: 5 kali per 10 menit per pegawai
-    const cache = CacheService.getScriptCache();
-    const failKey = 'fail_' + id;
-    const fails = Number(cache.get(failKey) || 0);
-    if (fails >= 5) throw new Error('Terlalu banyak PIN salah. Coba lagi dalam 10 menit.');
-
-    const peg = findPegawai_(id);
-    if (!peg || peg.pin !== String(b.pin || '').trim()) {
-      cache.put(failKey, String(fails + 1), 600);
-      throw new Error('Nama atau PIN tidak sesuai.');
-    }
-    cache.remove(failKey);
-
-    if (akurasi > cfg.maxAkurasi) {
-      throw new Error('Akurasi GPS ±' + Math.round(akurasi) + ' m belum cukup (maksimal ' + cfg.maxAkurasi +
-        ' m). Pindah ke area terbuka lalu coba lagi.');
-    }
-
-    const batas = cfg.radiusMeter + cfg.toleransiMeter;
-    const jarak = haversine_(cfg.latitude, cfg.longitude, lat, lng);
-    if (jarak > batas) {
-      throw new Error('Anda berada ' + Math.round(jarak) + ' m dari ' + cfg.namaLokasi +
-        '. Batas presensi ' + batas + ' m.');
-    }
-
-    const now = new Date();
-    const tanggal = Utilities.formatDate(now, TZ, 'yyyy-MM-dd');
-    const jam = Utilities.formatDate(now, TZ, 'HH:mm:ss');
-
-    // Cegah presensi ganda (pegawai + tanggal + jenis yang sama)
-    const sh = sheet_(SHEET.PRESENSI);
-    const last = sh.getLastRow();
-    if (last > 1) {
-      const from = Math.max(2, last - 499);
-      const vals = sh.getRange(from, 2, last - from + 1, 6).getValues(); // kolom B..G
-      const dup = vals.some(function (r) {
-        return text_(r[0], 'yyyy-MM-dd') === tanggal && String(r[2]) === peg.id && String(r[5]) === jenis;
-      });
-      if (dup) throw new Error(peg.nama + ' sudah tercatat ' + jenis.toLowerCase() + ' hari ini.');
-    }
-
-    const jarakBulat = Math.round(jarak * 10) / 10;
-    sh.appendRow([now, tanggal, jam, peg.id, peg.nama, peg.jabatan, jenis, lat, lng,
-      Math.round(akurasi), jarakBulat, 'Valid']);
-
-    return json_({ ok: true, data: { nama: peg.nama, jenis: jenis, tanggal: tanggal, jam: jam, jarak: jarakBulat } });
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(20000);
+  } catch (_) {
+    return json_({ ok: false, busy: true, error: 'Server sedang ramai. Coba lagi dalam beberapa detik.' });
+  }
+  try {
+    return prosesTulis_(b);
   } catch (err) {
     return json_({ ok: false, error: err.message });
   } finally {
@@ -197,7 +154,94 @@ function doPost(e) {
   }
 }
 
+/** Aksi yang menulis sheet. Dipanggil dari doPost dengan lock sudah dipegang. */
+function prosesTulis_(b) {
+  if (b.action === 'marbot_presensi') return json_(marbotPresensi_(b));
+  if (b.action === 'kb_presensi') return json_(kbPresensi_(b));
+  if (b.action !== 'presensi') throw new Error('Aksi tidak dikenal.');
+
+  const jenis = String(b.jenis);
+  if (JENIS_VALID.indexOf(jenis) === -1) throw new Error('Jenis presensi tidak valid.');
+
+  const lat = Number(b.lat), lng = Number(b.lng), akurasi = Number(b.akurasi);
+  if (!isFinite(lat) || !isFinite(lng) || !isFinite(akurasi)) throw new Error('Data lokasi tidak valid.');
+
+  const cfg = readConfig_();
+  const id = String(b.id || '').trim();
+
+  // Batasi percobaan PIN salah: 5 kali per 10 menit per pegawai
+  const cache = CacheService.getScriptCache();
+  const failKey = 'fail_' + id;
+  const fails = Number(cache.get(failKey) || 0);
+  if (fails >= 5) throw new Error('Terlalu banyak PIN salah. Coba lagi dalam 10 menit.');
+
+  const peg = findPegawai_(id);
+  if (!peg || peg.pin !== String(b.pin || '').trim()) {
+    cache.put(failKey, String(fails + 1), 600);
+    throw new Error('Nama atau PIN tidak sesuai.');
+  }
+  cache.remove(failKey);
+
+  if (akurasi > cfg.maxAkurasi) {
+    throw new Error('Akurasi GPS ±' + Math.round(akurasi) + ' m belum cukup (maksimal ' + cfg.maxAkurasi +
+      ' m). Pindah ke area terbuka lalu coba lagi.');
+  }
+
+  const batas = cfg.radiusMeter + cfg.toleransiMeter;
+  const jarak = haversine_(cfg.latitude, cfg.longitude, lat, lng);
+  if (jarak > batas) {
+    throw new Error('Anda berada ' + Math.round(jarak) + ' m dari ' + cfg.namaLokasi +
+      '. Batas presensi ' + batas + ' m.');
+  }
+
+  const now = new Date();
+  const tanggal = Utilities.formatDate(now, TZ, 'yyyy-MM-dd');
+  const jam = Utilities.formatDate(now, TZ, 'HH:mm:ss');
+
+  // Cegah presensi ganda (pegawai + tanggal + jenis yang sama)
+  const sh = sheet_(SHEET.PRESENSI);
+  const last = sh.getLastRow();
+  if (last > 1) {
+    const from = Math.max(2, last - 499);
+    const vals = sh.getRange(from, 2, last - from + 1, 6).getValues(); // kolom B..G
+    const dup = vals.some(function (r) {
+      return text_(r[0], 'yyyy-MM-dd') === tanggal && String(r[2]) === peg.id && String(r[5]) === jenis;
+    });
+    if (dup) throw new Error(peg.nama + ' sudah tercatat ' + jenis.toLowerCase() + ' hari ini.');
+  }
+
+  const jarakBulat = Math.round(jarak * 10) / 10;
+  sh.appendRow([now, tanggal, jam, peg.id, peg.nama, peg.jabatan, jenis, lat, lng,
+    Math.round(akurasi), jarakBulat, 'Valid']);
+  cache.remove('riw_' + tanggal); // riwayat hari ini harus segera menampilkan presensi baru
+
+  return json_({ ok: true, data: { nama: peg.nama, jenis: jenis, tanggal: tanggal, jam: jam, jarak: jarakBulat } });
+}
+
 /* ============ HELPER ============ */
+
+/**
+ * Cache singkat di CacheService supaya lonjakan pembukaan halaman tidak membaca spreadsheet berulang-ulang.
+ * Nilai yang tidak bisa dijadikan JSON atau lebih dari ~90 KB tidak disimpan (fungsi tetap dijalankan).
+ */
+function cached_(key, ttlDetik, fn) {
+  const cache = CacheService.getScriptCache();
+  try {
+    const hit = cache.get(key);
+    if (hit !== null) return JSON.parse(hit);
+  } catch (_) {}
+  const val = fn();
+  try {
+    const txt = JSON.stringify(val);
+    if (txt.length < 90000) cache.put(key, txt, ttlDetik);
+  } catch (_) {}
+  return val;
+}
+
+/** Hapus cache yang sudah tidak berlaku, mis. setelah mengubah sheet Config/Pegawai secara manual. Aman dijalankan dari editor. */
+function bersihkanCache() {
+  CacheService.getScriptCache().removeAll(['cfg', 'pegawai', 'peserta']);
+}
 function sheet_(name) {
   const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name);
   if (!sh) throw new Error('Sheet "' + name + '" tidak ditemukan. Jalankan setup() terlebih dahulu.');
@@ -234,6 +278,10 @@ function riwayat_(tanggal) {
 }
 
 function readConfig_() {
+  return cached_('cfg', 60, readConfigSheet_);
+}
+
+function readConfigSheet_() {
   const rows = sheet_(SHEET.CONFIG).getDataRange().getValues().slice(1);
   const m = {};
   rows.forEach(function (r) { if (r[0]) m[String(r[0]).trim()] = r[1]; });
@@ -294,6 +342,10 @@ function cariPegawai_(b, opsi) {
 
 /** Semua pegawai dari sheet Pegawai: [{ id, nama, jabatan, pin }]. */
 function bacaPegawai_() {
+  return cached_('pegawai', 120, bacaPegawaiSheet_);
+}
+
+function bacaPegawaiSheet_() {
   return sheet_(SHEET.PEGAWAI).getDataRange().getValues().slice(1)
     .filter(function (r) { return r[0] && r[1]; })
     .map(function (r) {
@@ -302,17 +354,8 @@ function bacaPegawai_() {
 }
 
 function findPegawai_(id) {
-  const rows = sheet_(SHEET.PEGAWAI).getDataRange().getValues().slice(1);
-  for (var i = 0; i < rows.length; i++) {
-    if (String(rows[i][0]).trim() === id) {
-      return {
-        id: id,
-        nama: String(rows[i][1]).trim(),
-        jabatan: String(rows[i][2] || '').trim(),
-        pin: String(rows[i][3] || '').trim(),
-      };
-    }
-  }
+  const rows = bacaPegawai_();
+  for (var i = 0; i < rows.length; i++) if (rows[i].id === id) return rows[i];
   return null;
 }
 
@@ -993,6 +1036,11 @@ function setupKajianBulanan_(ss) {
   } catch (e) {
     Logger.log('Rekap kajian bulanan belum bisa disusun: ' + e.message);
   }
+  try {
+    pasangPemicuRekapKB();
+  } catch (e) {
+    Logger.log('Pemicu rekap kajian bulanan belum terpasang (jalankan pasangPemicuRekapKB dari editor): ' + e.message);
+  }
 }
 
 function sheetResponKB_(ss) {
@@ -1028,6 +1076,10 @@ function sheetRekapKB_(ss) {
 
 /** Peserta kajian bulanan dari sheet Pegawai1: [{ id, nama, jabatan, pin }]. Kolom dibaca berdasarkan nama header. */
 function bacaPeserta_() {
+  return cached_('peserta', 120, bacaPesertaSheet_);
+}
+
+function bacaPesertaSheet_() {
   const vals = sheet_(KB.PESERTA).getDataRange().getValues();
   const head = (vals[0] || []).map(function (h) { return String(h).trim().toLowerCase(); });
   const cari = function (names) {
@@ -1051,11 +1103,13 @@ function bacaPeserta_() {
 }
 
 /** Semua baris respon: [{ ts, bulan, tanggal, jam, id, nama, jabatan }]. */
-function kbBacaRespon_() {
+function kbBacaRespon_(maksBaris) {
   const sh = sheet_(KB.RESPON);
   const last = sh.getLastRow();
   if (last < 2) return [];
-  return sh.getRange(2, 1, last - 1, KB_HEADER_RESPON.length).getValues()
+  // Presensi baru selalu di bawah, jadi bulan berjalan cukup dibaca dari baris-baris terakhir
+  const dari = maksBaris ? Math.max(2, last - maksBaris + 1) : 2;
+  return sh.getRange(dari, 1, last - dari + 1, KB_HEADER_RESPON.length).getValues()
     .filter(function (r) { return r[4] !== '' && r[1] !== ''; })
     .map(function (r) {
       return {
@@ -1073,23 +1127,25 @@ function labelBulan_(yyyyMM) {
 
 function kbInit_() {
   const bulan = waktuSekarang_().tanggal.slice(0, 7);
-  const peserta = bacaPeserta_();
-  const sudah = {}, mulai = {}, selesai = {};
-  kbBacaRespon_().forEach(function (r) {
-    if (r.bulan !== bulan) return;
-    sudah[r.id] = true;
-    if (r.jenis === 'Selesai') selesai[r.id] = true; else mulai[r.id] = true;
+  return cached_('kbinit_' + bulan, 15, function () {
+    const peserta = bacaPeserta_();
+    const sudah = {}, mulai = {}, selesai = {};
+    kbBacaRespon_(peserta.length * 3 + 100).forEach(function (r) {
+      if (r.bulan !== bulan) return;
+      sudah[r.id] = true;
+      if (r.jenis === 'Selesai') selesai[r.id] = true; else mulai[r.id] = true;
+    });
+    return {
+      ok: true,
+      config: readConfig_(),
+      bulan: bulan,
+      bulanLabel: labelBulan_(bulan),
+      hadir: Object.keys(sudah).length,
+      mulai: Object.keys(mulai).length,
+      selesai: Object.keys(selesai).length,
+      peserta: peserta.length,
+    };
   });
-  return {
-    ok: true,
-    config: readConfig_(),
-    bulan: bulan,
-    bulanLabel: labelBulan_(bulan),
-    hadir: Object.keys(sudah).length,
-    mulai: Object.keys(mulai).length,
-    selesai: Object.keys(selesai).length,
-    peserta: peserta.length,
-  };
 }
 
 /** Presensi kajian bulanan: satu kali per peserta per bulan. Dipanggil dari doPost (sudah memegang lock). */
@@ -1137,7 +1193,8 @@ function kbPresensi_(b) {
   const jam = Utilities.formatDate(now, TZ, 'HH:mm:ss');
   const bulan = tanggal.slice(0, 7);
 
-  const ada = kbBacaRespon_().filter(function (r) { return r.bulan === bulan && r.id === id && r.jenis === jenis; })[0];
+  const ada = kbBacaRespon_(bacaPeserta_().length * 3 + 100)
+    .filter(function (r) { return r.bulan === bulan && r.id === id && r.jenis === jenis; })[0];
   if (ada) {
     throw new Error('Anda sudah presensi ' + jenis.toLowerCase() + ' kajian bulanan ' + labelBulan_(bulan) + ' pada ' +
       ada.tanggal + ' pukul ' + ada.jam.slice(0, 5).replace(':', '.') + '.');
@@ -1146,11 +1203,9 @@ function kbPresensi_(b) {
   const jarakBulat = Math.round(jarak * 10) / 10;
   sheetResponKB_().appendRow([now, bulan, tanggal, jam, id, p.nama, p.jabatan, lat, lng, Math.round(akurasi), jarakBulat, 'Hadir', jenis]);
 
-  try {
-    bangunRekapKajianBulanan_();
-  } catch (e) {
-    console.error('Rekap kajian bulanan gagal: ' + e.message);
-  }
+  // Rekap tidak disusun di sini (berat, dan lock sedang dipegang). Cukup ditandai; pemicu per menit yang menyusunnya.
+  tandaiRekapKB_();
+  cache.remove('kbinit_' + bulan);
 
   return { ok: true, data: { nama: p.nama, jabatan: p.jabatan, jenis: jenis, bulan: bulan, bulanLabel: labelBulan_(bulan), tanggal: tanggal, jam: jam, jarak: jarakBulat } };
 }
@@ -1229,4 +1284,36 @@ function bangunUlangRekapKajianBulanan() {
   } finally {
     lock.releaseLock();
   }
+}
+
+/* ---- penyusunan rekap kajian bulanan di luar jalur presensi ---- */
+const KB_DIRTY = 'KB_REKAP_DIRTY';
+
+function tandaiRekapKB_() {
+  const props = PropertiesService.getScriptProperties();
+  if (props.getProperty(KB_DIRTY) !== '1') props.setProperty(KB_DIRTY, '1');
+}
+
+/** Dipanggil pemicu setiap menit: menyusun ulang rekap hanya bila ada presensi baru sejak penyusunan terakhir. */
+function bangunRekapKBBerkala() {
+  const props = PropertiesService.getScriptProperties();
+  if (props.getProperty(KB_DIRTY) !== '1') return 0;
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(25000)) return -1; // sibuk; menit berikutnya dicoba lagi, tanda tetap menyala
+  try {
+    props.setProperty(KB_DIRTY, '0');
+    return bangunRekapKajianBulanan_();
+  } catch (e) {
+    props.setProperty(KB_DIRTY, '1');
+    console.error('Rekap kajian bulanan gagal: ' + e.message);
+    return -1;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Pasang pemicu per menit untuk bangunRekapKBBerkala. Dipanggil dari setup(); aman dijalankan berulang. */
+function pasangPemicuRekapKB() {
+  const ada = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === 'bangunRekapKBBerkala'; });
+  if (!ada) ScriptApp.newTrigger('bangunRekapKBBerkala').timeBased().everyMinutes(1).create();
 }

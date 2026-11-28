@@ -13,7 +13,7 @@ const JENIS = [
 ];
 
 const STORAGE_KEY = "presensi-kajian:pegawai";
-const POLL_MS = 60000; // segarkan riwayat otomatis
+const POLL_MS = 60000 + Math.floor(Math.random() * 15000); // segarkan riwayat otomatis; jitter agar klien tidak serempak
 const CARI_DELAY_MS = 500; // jeda setelah berhenti mengetik PIN sebelum mencari nama
 
 export default function Page() {
@@ -99,12 +99,12 @@ export default function Page() {
   }, [pin]);
 
   /* Riwayat presensi */
-  const loadRiwayat = useCallback(async (tgl, silent = false) => {
+  const loadRiwayat = useCallback(async (tgl, silent = false, poll = false) => {
     if (!tgl) return;
     const id = ++reqRef.current;
     if (!silent) setRiwayat((r) => ({ ...r, state: "loading", error: "" }));
     try {
-      const res = await fetch(`/api/presensi?action=riwayat&tanggal=${tgl}`, { cache: "no-store" });
+      const res = await fetch(`/api/presensi?action=riwayat&tanggal=${tgl}${poll ? "&poll=1" : ""}`, { cache: "no-store" });
       const data = await res.json();
       if (!data.ok) throw new Error(data.error || "Riwayat belum bisa dimuat.");
       if (id === reqRef.current) setRiwayat({ state: "ready", rows: data.rows, error: "" });
@@ -120,7 +120,7 @@ export default function Page() {
   useEffect(() => {
     if (!tanggal) return;
     const t = setInterval(() => {
-      if (document.visibilityState === "visible") loadRiwayat(tanggal, true);
+      if (document.visibilityState === "visible") loadRiwayat(tanggal, true, true);
     }, POLL_MS);
     return () => clearInterval(t);
   }, [tanggal, loadRiwayat]);

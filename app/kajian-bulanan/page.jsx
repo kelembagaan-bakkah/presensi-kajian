@@ -45,7 +45,7 @@ export default function Page() {
   const loadBoot = useCallback(async (silent = false) => {
     if (!silent) setBoot((b) => ({ ...b, state: "loading", error: "" }));
     try {
-      const res = await fetch("/api/kajian-bulanan", { cache: "no-store" });
+      const res = await fetch(silent ? "/api/kajian-bulanan?fresh=1" : "/api/kajian-bulanan", { cache: "no-store" });
       const data = await res.json();
       if (!data.ok) throw new Error(data.error || "Data kajian bulanan belum bisa dimuat.");
       setBoot({

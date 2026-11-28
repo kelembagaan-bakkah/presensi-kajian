@@ -1,72 +1,53 @@
 import { NextResponse } from "next/server";
+import { configured, gasGet, gasPost, gasResponse } from "../../../lib/gas";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
 
-const GAS_URL = process.env.GAS_URL;
-const API_KEY = process.env.API_KEY;
+const notConfigured = () =>
+  NextResponse.json({ ok: false, error: "Server belum dikonfigurasi (GAS_URL / API_KEY)." }, { status: 500 });
 
-function misconfigured() {
-  return NextResponse.json(
-    { ok: false, error: "Server belum dikonfigurasi (GAS_URL / API_KEY)." },
-    { status: 500 }
-  );
-}
-
-async function readGas(res) {
-  const text = await res.text();
-  try {
-    return JSON.parse(text);
-  } catch {
-    return { ok: false, error: "Respons Apps Script tidak valid. Periksa deployment Web App." };
-  }
-}
-
-/** GET /api/presensi                       -> konfigurasi lokasi
- *  GET /api/presensi?action=riwayat&tanggal=yyyy-mm-dd -> riwayat presensi per tanggal */
+/** GET /api/presensi                                    -> konfigurasi lokasi (cache CDN 60 detik)
+ *  GET /api/presensi?action=riwayat&tanggal=yyyy-mm-dd  -> riwayat presensi per tanggal
+ *  Tambahkan &poll=1 untuk penyegaran otomatis: dilayani dari cache CDN 15 detik. Tanpa poll tidak di-cache,
+ *  sehingga peserta langsung melihat presensinya sendiri setelah mencatat. */
 export async function GET(request) {
-  if (!GAS_URL || !API_KEY) return misconfigured();
+  if (!configured()) return notConfigured();
   try {
-    const { searchParams } = new URL(request.url);
-    const isRiwayat = searchParams.get("action") === "riwayat";
-    let url = `${GAS_URL}?action=${isRiwayat ? "riwayat" : "init"}&key=${encodeURIComponent(API_KEY)}`;
-    if (isRiwayat) {
-      const tanggal = searchParams.get("tanggal") || "";
-      if (/^\d{4}-\d{2}-\d{2}$/.test(tanggal)) url += `&tanggal=${tanggal}`;
+    const sp = new URL(request.url).searchParams;
+    if (sp.get("action") === "riwayat") {
+      const params = { action: "riwayat" };
+      const tanggal = sp.get("tanggal") || "";
+      if (/^\d{4}-\d{2}-\d{2}$/.test(tanggal)) params.tanggal = tanggal;
+      const data = await gasGet(params);
+      const headers = data.ok && sp.get("poll") === "1" ? { "Cache-Control": "public, s-maxage=15, stale-while-revalidate=30" } : {};
+      return gasResponse(NextResponse, data, 502, headers);
     }
-    const res = await fetch(url, { cache: "no-store", redirect: "follow" });
-    const data = await readGas(res);
-    return NextResponse.json(data, { status: data.ok ? 200 : 502 });
+    const data = await gasGet({ action: "init" });
+    const headers = data.ok ? { "Cache-Control": "public, s-maxage=60, stale-while-revalidate=300" } : {};
+    return gasResponse(NextResponse, data, 502, headers);
   } catch {
-    return NextResponse.json(
-      { ok: false, error: "Tidak dapat terhubung ke spreadsheet." },
-      { status: 502 }
-    );
+    return NextResponse.json({ ok: false, error: "Tidak dapat terhubung ke spreadsheet." }, { status: 502 });
   }
 }
 
 export async function POST(request) {
-  if (!GAS_URL || !API_KEY) return misconfigured();
+  if (!configured()) return notConfigured();
   try {
     const body = await request.json();
-    const payload = {
-      action: "presensi",
-      key: API_KEY,
-      id: body.id,
-      pin: body.pin,
-      jenis: body.jenis,
-      lat: body.lat,
-      lng: body.lng,
-      akurasi: body.akurasi,
-    };
-    const res = await fetch(GAS_URL, {
-      method: "POST",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify(payload),
-      cache: "no-store",
-      redirect: "follow",
-    });
-    const data = await readGas(res);
-    return NextResponse.json(data, { status: data.ok ? 200 : 400 });
+    const data = await gasPost(
+      {
+        action: "presensi",
+        id: body.id,
+        pin: body.pin,
+        jenis: body.jenis,
+        lat: body.lat,
+        lng: body.lng,
+        akurasi: body.akurasi,
+      },
+      { write: true }
+    );
+    return gasResponse(NextResponse, data, 400);
   } catch {
     return NextResponse.json(
       { ok: false, error: "Presensi gagal dikirim. Periksa koneksi lalu coba lagi." },
