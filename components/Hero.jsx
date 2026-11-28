@@ -1,9 +1,9 @@
 import Link from "next/link";
 
 const TABS = [
-  { key: "kajian", href: "/", label: "Kajian pegawai" },
-  { key: "bulanan", href: "/kajian-bulanan", label: "Kajian bulanan" },
-  { key: "marbot", href: "/marbot", label: "Marbot masjid" },
+  { key: "kajian", href: "/", label: "Kajian Pegawai Binaan" },
+  { key: "bulanan", href: "/kajian-bulanan", label: "Kajian Bulanan" },
+  { key: "marbot", href: "/marbot", label: "Marbot Masjid" },
 ];
 
 export default function Hero({ title, place, time, date, active }) {
