@@ -109,6 +109,9 @@ function doGet(e) {
 
     if (p.action === 'rekap') return json_(rekapRentang_(String(p.dari || ''), String(p.sampai || '')));
 
+    if (p.action === 'marbot_rekap') return json_(marbotRekapRentang_(String(p.dari || ''), String(p.sampai || '')));
+    if (p.action === 'kb_rekap') return json_(kbRekapRentang_(String(p.dari || ''), String(p.sampai || '')));
+
     if (p.action === 'marbot_init') return json_(marbotInit_());
     if (p.action === 'kb_init') return json_(kbInit_());
 
@@ -279,6 +282,27 @@ function riwayat_(tanggal) {
   });
 }
 
+/** Validasi rentang tanggal rekap (yyyy-MM-dd, awal <= akhir, maksimal 1 tahun). */
+function validasiRentang_(dari, sampai) {
+  const re = /^\d{4}-\d{2}-\d{2}$/;
+  if (!re.test(dari) || !re.test(sampai)) throw new Error('Rentang tanggal tidak valid.');
+  if (dari > sampai) throw new Error('Tanggal awal harus sebelum atau sama dengan tanggal akhir.');
+  const selisihHari = (Date.parse(sampai + 'T00:00:00Z') - Date.parse(dari + 'T00:00:00Z')) / 86400000;
+  if (!isFinite(selisihHari) || selisihHari > 366) throw new Error('Rentang tanggal maksimal 1 tahun.');
+}
+
+/** Semua bulan (yyyy-MM) dalam rentang, termasuk yang belum ada presensinya. */
+function daftarBulan_(dari, sampai) {
+  const bulan = [];
+  var y = Number(dari.slice(0, 4)), m = Number(dari.slice(5, 7));
+  const yE = Number(sampai.slice(0, 4)), mE = Number(sampai.slice(5, 7));
+  while (y < yE || (y === yE && m <= mE)) {
+    bulan.push(y + '-' + (m < 10 ? '0' : '') + m);
+    if (++m > 12) { m = 1; y++; }
+  }
+  return bulan;
+}
+
 /**
  * Rekap presensi kajian pegawai untuk rentang tanggal (WITA), semua pegawai.
  * Satu tanggal dihitung hadir bila pegawai punya minimal satu presensi (Mulai atau Selesai) pada tanggal itu.
@@ -287,11 +311,7 @@ function riwayat_(tanggal) {
  * Pegawai tanpa presensi pada rentang tetap ditampilkan dengan total 0. Dibaca saja, tanpa lock.
  */
 function rekapRentang_(dari, sampai) {
-  const re = /^\d{4}-\d{2}-\d{2}$/;
-  if (!re.test(dari) || !re.test(sampai)) throw new Error('Rentang tanggal tidak valid.');
-  if (dari > sampai) throw new Error('Tanggal awal harus sebelum atau sama dengan tanggal akhir.');
-  const selisihHari = (Date.parse(sampai + 'T00:00:00Z') - Date.parse(dari + 'T00:00:00Z')) / 86400000;
-  if (!isFinite(selisihHari) || selisihHari > 366) throw new Error('Rentang tanggal maksimal 1 tahun.');
+  validasiRentang_(dari, sampai);
 
   return cached_('rkp_' + dari + '_' + sampai, 30, function () {
     const sh = sheet_(SHEET.PRESENSI);
@@ -320,14 +340,7 @@ function rekapRentang_(dari, sampai) {
       if (jenis === 'Selesai' && !e.selesai) e.selesai = jam;
     });
 
-    // Semua bulan dalam rentang, termasuk yang belum ada presensinya
-    const bulan = [];
-    var y = Number(dari.slice(0, 4)), m = Number(dari.slice(5, 7));
-    const yE = Number(sampai.slice(0, 4)), mE = Number(sampai.slice(5, 7));
-    while (y < yE || (y === yE && m <= mE)) {
-      bulan.push(y + '-' + (m < 10 ? '0' : '') + m);
-      if (++m > 12) { m = 1; y++; }
-    }
+    const bulan = daftarBulan_(dari, sampai);
     const hariPerBulan = {};
     bulan.forEach(function (b) { hariPerBulan[b] = 0; });
     Object.keys(tanggalSet).forEach(function (t) { hariPerBulan[t.slice(0, 7)]++; });
@@ -1017,24 +1030,96 @@ function bangunUlangRekapMarbot() {
   }
 }
 
+/** Proses sesi marbot yang lupa keluar (dilewati bila lock sedang dipakai; diproses pada pembacaan berikutnya). */
+function finalisasiJikaBisa_(cfg) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(3000)) return;
+  try {
+    const w = waktuSekarang_();
+    finalisasiLupaKeluar_(sheet_(M.PRESENSI), cfg, w.tanggal, w.nowMin);
+  } catch (e) {
+    console.error('Finalisasi lupa keluar gagal: ' + e.message);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Rekap presensi marbot untuk rentang tanggal (WITA), semua marbot terdaftar.
+ * Per marbot per tanggal: jumlah sesi, menit (dibatasi maksimal harian), jam masuk pertama, jam keluar terakhir.
+ * Hadir = ada minimal satu sesi pada tanggal itu. Hasil: orang: [{ id, nama, hari: [[tanggal, sesi, menit, masuk, keluar]],
+ * perBulan: { yyyy-MM: hari }, menitBulan: { yyyy-MM: menit }, total: hari, menitTotal }].
+ */
+function marbotRekapRentang_(dari, sampai) {
+  validasiRentang_(dari, sampai);
+  const cfg = readConfig_();
+  const jadwal = readJadwal_();
+  const tm = totalMenit_(jadwal, cfg);
+  finalisasiJikaBisa_(cfg);
+
+  return cached_('mrkp_' + dari + '_' + sampai, 30, function () {
+    const orang = {}, urut = [];
+    readMarbot_().forEach(function (m) { orang[m.id] = { id: m.id, nama: m.nama, h: {} }; urut.push(m.id); });
+
+    const sh = sheet_(M.PRESENSI);
+    const last = sh.getLastRow();
+    const tanggalSet = {};
+    if (last >= 2) {
+      sh.getRange(2, 2, last - 1, 20).getValues().forEach(function (r) { // B..U
+        const tgl = text_(r[0], 'yyyy-MM-dd');
+        if (tgl < dari || tgl > sampai) return;
+        const id = String(r[2]).trim();
+        if (!orang[id]) { orang[id] = { id: id, nama: String(r[3]), h: {} }; urut.push(id); }
+        tanggalSet[tgl] = true;
+        const e = orang[id].h[tgl] || (orang[id].h[tgl] = { sesi: 0, menit: 0, masuk: '', keluar: '' });
+        const jam = text_(r[1], 'HH:mm:ss').slice(0, 5);
+        const keluar = r[14] === '' || r[14] === null ? '' : text_(r[14], 'HH:mm:ss').slice(0, 5);
+        e.sesi++;
+        e.menit += Number(r[7]) || 0;
+        if (!e.masuk || jam < e.masuk) e.masuk = jam;
+        if (keluar && keluar > e.keluar) e.keluar = keluar;
+      });
+    }
+
+    const bulan = daftarBulan_(dari, sampai);
+    const hariPerBulan = {};
+    bulan.forEach(function (b) { hariPerBulan[b] = 0; });
+    Object.keys(tanggalSet).forEach(function (t) { hariPerBulan[t.slice(0, 7)]++; });
+
+    const hasil = urut.map(function (id) {
+      const x = orang[id];
+      const perBulan = {}, menitBulan = {};
+      bulan.forEach(function (b) { perBulan[b] = 0; menitBulan[b] = 0; });
+      var menitTotal = 0;
+      const tgls = Object.keys(x.h).sort();
+      tgls.forEach(function (t) {
+        const menit = Math.min(x.h[t].menit, tm.maksMenit); // kelebihan di atas batas harian tidak dihitung
+        x.h[t].menit = menit;
+        perBulan[t.slice(0, 7)]++;
+        menitBulan[t.slice(0, 7)] += menit;
+        menitTotal += menit;
+      });
+      return {
+        id: x.id, nama: x.nama, jabatan: '',
+        hari: tgls.map(function (t) { const e = x.h[t]; return [t, e.sesi, e.menit, e.masuk, e.keluar]; }),
+        perBulan: perBulan, menitBulan: menitBulan, total: tgls.length, menitTotal: menitTotal,
+      };
+    }).sort(function (a, b) { return a.nama.localeCompare(b.nama); });
+
+    return {
+      ok: true, dari: dari, sampai: sampai, bulan: bulan, hariPerBulan: hariPerBulan,
+      hariKajian: Object.keys(tanggalSet).length, jadwalCount: jadwal.length, maksMenit: tm.maksMenit, orang: hasil,
+    };
+  });
+}
+
 /* ---- riwayat: semua marbot terdaftar, termasuk yang belum hadir ---- */
 function marbotRiwayat_(tanggal) {
   const jadwal = readJadwal_();
   const cfg = readConfig_();
   const tm = totalMenit_(jadwal, cfg);
 
-  // Proses sesi yang lupa keluar lebih dulu (dilewati bila lock sedang dipakai; akan diproses pada pembacaan berikutnya)
-  const lock = LockService.getScriptLock();
-  if (lock.tryLock(3000)) {
-    try {
-      const w = waktuSekarang_();
-      finalisasiLupaKeluar_(sheet_(M.PRESENSI), cfg, w.tanggal, w.nowMin);
-    } catch (e) {
-      console.error('Finalisasi lupa keluar gagal: ' + e.message);
-    } finally {
-      lock.releaseLock();
-    }
-  }
+  finalisasiJikaBisa_(cfg);
   const map = {}, order = [];
   readMarbot_().forEach(function (m) {
     map[m.id] = { id: m.id, nama: m.nama, sesi: [], menit: 0 };
@@ -1220,6 +1305,53 @@ function kbInit_() {
       selesai: Object.keys(selesai).length,
       peserta: peserta.length,
     };
+  });
+}
+
+/**
+ * Rekap presensi kajian bulanan untuk rentang tanggal (WITA), semua peserta (sheet Pegawai1).
+ * Hadir per bulan = 1 bila peserta punya presensi Mulai atau Selesai pada bulan itu (satu kajian per bulan).
+ * hariPerBulan = 1 untuk bulan yang kajiannya terlaksana (ada peserta yang presensi), 0 bila tidak.
+ * Hasil: orang: [{ id, nama, jabatan, hari: [[tanggal, mulai, selesai]], perBulan: { yyyy-MM: 0 atau 1 }, total: jumlah bulan hadir }].
+ */
+function kbRekapRentang_(dari, sampai) {
+  validasiRentang_(dari, sampai);
+  return cached_('kbrkp_' + dari + '_' + sampai, 30, function () {
+    const orang = {}, urut = [];
+    bacaPeserta_().forEach(function (x) {
+      orang[x.id] = { id: x.id, nama: x.nama, jabatan: x.jabatan || '', h: {} };
+      urut.push(x.id);
+    });
+    const bulanAda = {};
+    kbBacaRespon_().forEach(function (r) {
+      if (r.tanggal < dari || r.tanggal > sampai) return;
+      if (!orang[r.id]) { orang[r.id] = { id: r.id, nama: r.nama, jabatan: r.jabatan, h: {} }; urut.push(r.id); }
+      bulanAda[r.tanggal.slice(0, 7)] = true;
+      const e = orang[r.id].h[r.tanggal] || (orang[r.id].h[r.tanggal] = { mulai: '', selesai: '' });
+      const jam = r.jam.slice(0, 5);
+      if (r.jenis === 'Selesai') { if (!e.selesai) e.selesai = jam; } else if (!e.mulai) e.mulai = jam;
+    });
+
+    const bulan = daftarBulan_(dari, sampai);
+    const hariPerBulan = {};
+    var terlaksana = 0;
+    bulan.forEach(function (b) { hariPerBulan[b] = bulanAda[b] ? 1 : 0; terlaksana += hariPerBulan[b]; });
+
+    const hasil = urut.map(function (id) {
+      const x = orang[id];
+      const perBulan = {};
+      bulan.forEach(function (b) { perBulan[b] = 0; });
+      const tgls = Object.keys(x.h).sort();
+      tgls.forEach(function (t) { perBulan[t.slice(0, 7)] = 1; });
+      return {
+        id: x.id, nama: x.nama, jabatan: x.jabatan,
+        hari: tgls.map(function (t) { return [t, x.h[t].mulai, x.h[t].selesai]; }),
+        perBulan: perBulan,
+        total: bulan.reduce(function (a, b) { return a + perBulan[b]; }, 0),
+      };
+    }).sort(function (a, b) { return a.nama.localeCompare(b.nama); });
+
+    return { ok: true, dari: dari, sampai: sampai, bulan: bulan, hariPerBulan: hariPerBulan, hariKajian: terlaksana, orang: hasil };
   });
 }
 

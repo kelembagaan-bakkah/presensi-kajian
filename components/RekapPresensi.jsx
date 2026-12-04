@@ -4,7 +4,26 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 const PER_PAGE = 10;
 const BULAN = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
-const fmtJam = (j) => (j ? j.replace(":", ".") : "");
+const fmtJam = (j) => (j ? String(j).replace(":", ".") : "");
+export const jamOrDash = (v) => (v ? fmtJam(v) : "–");
+export const fmtDurasi = (menit) => {
+  const m = Math.round(menit || 0);
+  return m >= 60 ? `${Math.floor(m / 60)} j${m % 60 ? ` ${m % 60} m` : ""}` : `${m} m`;
+};
+
+/** Konfigurasi bawaan: presensi kajian pegawai. Halaman lain memberi konfigurasinya sendiri lewat prop `cfg`. */
+export const CFG_PEGAWAI = {
+  api: "/api/presensi",
+  export: "/api/presensi/export",
+  orang: "pegawai", // kata untuk orangnya
+  hariKajian: "hari kajian", // satu penyebut: tanggal yang ada presensinya
+  satuanTotal: "hari",
+  kolom: [
+    { label: "Mulai", fmt: jamOrDash },
+    { label: "Selesai", fmt: jamOrDash },
+  ],
+  presets: "harian",
+};
 const labelBulan = (b) => `${BULAN[Number(b.slice(5, 7)) - 1]} ${b.slice(0, 4)}`;
 const fmtTanggal = new Intl.DateTimeFormat("id-ID", {
   timeZone: "UTC", weekday: "short", day: "numeric", month: "short", year: "numeric",
@@ -14,9 +33,17 @@ const labelTanggal = (t) => fmtTanggal.format(new Date(`${t}T00:00:00Z`));
 /** Tanggal ISO (yyyy-MM-dd) dari tahun, bulan (1-12), hari; hari 0 = hari terakhir bulan sebelumnya. */
 const iso = (y, m, d) => new Date(Date.UTC(y, m - 1, d)).toISOString().slice(0, 10);
 
-function presets(today) {
+function presets(today, mode) {
   const y = Number(today.slice(0, 4));
   const m = Number(today.slice(5, 7));
+  if (mode === "tahunan") {
+    return [
+      { label: "Tahun ini", dari: iso(y, 1, 1), sampai: today },
+      { label: "Tahun lalu", dari: iso(y - 1, 1, 1), sampai: iso(y - 1, 12, 31) },
+      { label: "6 bulan", dari: iso(y, m - 5, 1), sampai: today },
+      { label: "3 bulan", dari: iso(y, m - 2, 1), sampai: today },
+    ];
+  }
   return [
     { label: "Bulan ini", dari: iso(y, m, 1), sampai: today },
     { label: "Bulan lalu", dari: iso(y, m - 1, 1), sampai: iso(y, m, 0) },
@@ -25,8 +52,9 @@ function presets(today) {
   ];
 }
 
-export default function RekapPresensi({ today }) {
-  const [dari, setDari] = useState(`${today.slice(0, 8)}01`);
+export default function RekapPresensi({ today, cfg = CFG_PEGAWAI }) {
+  const awal = cfg.presets === "tahunan" ? `${today.slice(0, 4)}-01-01` : `${today.slice(0, 8)}01`;
+  const [dari, setDari] = useState(awal);
   const [sampai, setSampai] = useState(today);
   const [res, setRes] = useState({ state: "loading", data: null, error: "" });
   const [q, setQ] = useState("");
@@ -38,7 +66,7 @@ export default function RekapPresensi({ today }) {
     const id = ++req.current;
     setRes((r) => ({ ...r, state: "loading", error: "" }));
     try {
-      const r = await fetch(`/api/presensi?action=rekap&dari=${d}&sampai=${s}`, { cache: "no-store" });
+      const r = await fetch(`${cfg.api}?action=rekap&dari=${d}&sampai=${s}`, { cache: "no-store" });
       const data = await r.json();
       if (!data.ok) throw new Error(data.error || "Rekap belum bisa dimuat.");
       if (id === req.current) {
@@ -48,11 +76,11 @@ export default function RekapPresensi({ today }) {
     } catch (e) {
       if (id === req.current) setRes((r) => ({ ...r, state: "error", error: e.message }));
     }
-  }, []);
+  }, [cfg.api]);
 
   useEffect(() => {
-    load(`${today.slice(0, 8)}01`, today);
-  }, [today, load]);
+    load(awal, today);
+  }, [today, awal, load]);
 
   function tampilkan(e) {
     e.preventDefault();
@@ -71,11 +99,12 @@ export default function RekapPresensi({ today }) {
   }
 
   const data = res.data;
+  const semua = data ? data.orang || data.pegawai || [] : [];
   const daftar = useMemo(() => {
-    if (!data) return [];
     const key = q.trim().toLowerCase();
-    return key ? data.pegawai.filter((p) => p.nama.toLowerCase().includes(key)) : data.pegawai;
-  }, [data, q]);
+    return key ? semua.filter((p) => p.nama.toLowerCase().includes(key)) : semua;
+  }, [semua, q]);
+  const adaMenit = Boolean(data && semua.some((p) => p.menitBulan));
 
   useEffect(() => setPage(1), [q]);
 
@@ -91,6 +120,12 @@ export default function RekapPresensi({ today }) {
     return m;
   }, [data, daftar]);
   const jumlahTotal = daftar.reduce((a, p) => a + p.total, 0);
+  const jumlahMenit = useMemo(() => {
+    const m = {};
+    if (data) data.bulan.forEach((b) => (m[b] = daftar.reduce((a, p) => a + ((p.menitBulan && p.menitBulan[b]) || 0), 0)));
+    return m;
+  }, [data, daftar]);
+  const jumlahMenitTotal = daftar.reduce((a, p) => a + (p.menitTotal || 0), 0);
 
   return (
     <div className="rk">
@@ -109,7 +144,7 @@ export default function RekapPresensi({ today }) {
           </button>
         </div>
         <div className="rk-presets" role="group" aria-label="Rentang cepat">
-          {presets(today).map((p) => (
+          {presets(today, cfg.presets).map((p) => (
             <button type="button" key={p.label} className="ghost small" onClick={() => pakaiPreset(p)}>
               {p.label}
             </button>
@@ -128,14 +163,14 @@ export default function RekapPresensi({ today }) {
         <>
           <div className="rk-bar">
             <p className="caption">
-              {labelTanggal(data.dari)} sampai {labelTanggal(data.sampai)}: {data.hariKajian} hari kajian, {data.pegawai.length} pegawai
+              {labelTanggal(data.dari)} sampai {labelTanggal(data.sampai)}: {data.hariKajian} {cfg.hariKajian}, {semua.length} {cfg.orang}
             </p>
             <div className="rk-actions">
               <button type="button" className="ghost small" onClick={() => setBuka((v) => !v)}>
                 {buka ? "Tutup semua" : "Buka semua"}
               </button>
               {data.hariKajian > 0 ? (
-                <a className="ghost small solid" href={`/api/presensi/export?dari=${data.dari}&sampai=${data.sampai}`} download>
+                <a className="ghost small solid" href={`${cfg.export}?dari=${data.dari}&sampai=${data.sampai}`} download>
                   Excel
                 </a>
               ) : (
@@ -146,12 +181,12 @@ export default function RekapPresensi({ today }) {
             </div>
           </div>
 
-          <label className="sr-only" htmlFor="rk-cari">Cari nama pegawai</label>
+          <label className="sr-only" htmlFor="rk-cari">{`Cari nama ${cfg.orang}`}</label>
           <input
             id="rk-cari"
             className="rk-cari"
             type="search"
-            placeholder="Cari nama pegawai"
+            placeholder={`Cari nama ${cfg.orang}`}
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
@@ -170,21 +205,32 @@ export default function RekapPresensi({ today }) {
                   </span>
                   <span className={`rk-total${p.total ? "" : " zero"}`}>
                     {p.total}
-                    <small>hari</small>
+                    <small>{cfg.satuanTotal}</small>
                   </span>
                 </summary>
                 <div className="rk-body">
                   {p.hari.length > 0 ? (
                     <table className="rk-table">
                       <thead>
-                        <tr><th>Tanggal</th><th>Mulai</th><th>Selesai</th></tr>
+                        <tr>
+                          <th>Tanggal</th>
+                          {cfg.kolom.map((k) => (
+                            <th key={k.label}>{k.label}</th>
+                          ))}
+                        </tr>
                       </thead>
                       <tbody>
-                        {p.hari.map(([t, mulai, selesai]) => (
+                        {p.hari.map(([t, ...sel]) => (
                           <tr key={t}>
                             <td>{labelTanggal(t)}</td>
-                            <td className={mulai ? "" : "no"}>{mulai ? fmtJam(mulai) : "–"}</td>
-                            <td className={selesai ? "" : "no"}>{selesai ? fmtJam(selesai) : "–"}</td>
+                            {cfg.kolom.map((k, i) => {
+                              const teks = k.fmt(sel[i], data);
+                              return (
+                                <td key={k.label} className={teks === "–" ? "no" : ""}>
+                                  {teks}
+                                </td>
+                              );
+                            })}
                           </tr>
                         ))}
                       </tbody>
@@ -198,12 +244,14 @@ export default function RekapPresensi({ today }) {
                         <small>{labelBulan(b)}</small>
                         {p.perBulan[b]}
                         <em>/{data.hariPerBulan[b]}</em>
+                        {p.menitBulan && <small>{fmtDurasi(p.menitBulan[b])}</small>}
                       </span>
                     ))}
                     <span className="rk-pill sum">
                       <small>Total hadir</small>
                       {p.total}
                       <em>/{data.hariKajian}</em>
+                      {p.menitBulan && <small>{fmtDurasi(p.menitTotal)}</small>}
                     </span>
                   </div>
                 </div>
@@ -228,7 +276,7 @@ export default function RekapPresensi({ today }) {
           {data.hariKajian > 0 && daftar.length > 0 && (
             <section className="rk-sum" aria-labelledby="rk-sum-judul">
               <h3 id="rk-sum-judul">Jumlah hadir per bulan</h3>
-              <p className="caption">Angka hadir per pegawai dari jumlah hari kajian pada bulan itu.</p>
+              <p className="caption">{cfg.penjelasan || `Jumlah hadir per ${cfg.orang} pada tiap bulan.`}</p>
               <div className="rk-scroll">
                 <table className="rk-grid">
                   <thead>
@@ -240,7 +288,7 @@ export default function RekapPresensi({ today }) {
                       <th>Total</th>
                     </tr>
                     <tr className="sub">
-                      <th>Hari kajian</th>
+                      <th>{cfg.hariKajian[0].toUpperCase() + cfg.hariKajian.slice(1)}</th>
                       {data.bulan.map((b) => (
                         <th key={b}>{data.hariPerBulan[b]}</th>
                       ))}
@@ -252,9 +300,15 @@ export default function RekapPresensi({ today }) {
                       <tr key={p.id}>
                         <th scope="row">{p.nama}</th>
                         {data.bulan.map((b) => (
-                          <td key={b} className={p.perBulan[b] ? "" : "no"}>{p.perBulan[b]}</td>
+                          <td key={b} className={p.perBulan[b] ? "" : "no"}>
+                            {p.perBulan[b]}
+                            {adaMenit && p.menitBulan && p.menitBulan[b] > 0 && <small>{fmtDurasi(p.menitBulan[b])}</small>}
+                          </td>
                         ))}
-                        <td className="tot">{p.total}</td>
+                        <td className="tot">
+                          {p.total}
+                          {adaMenit && p.menitTotal > 0 && <small>{fmtDurasi(p.menitTotal)}</small>}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -262,9 +316,15 @@ export default function RekapPresensi({ today }) {
                     <tr>
                       <th scope="row">Jumlah hadir</th>
                       {data.bulan.map((b) => (
-                        <td key={b}>{jumlahBulan[b]}</td>
+                        <td key={b}>
+                          {jumlahBulan[b]}
+                          {adaMenit && <small>{fmtDurasi(jumlahMenit[b])}</small>}
+                        </td>
                       ))}
-                      <td className="tot">{jumlahTotal}</td>
+                      <td className="tot">
+                        {jumlahTotal}
+                        {adaMenit && <small>{fmtDurasi(jumlahMenitTotal)}</small>}
+                      </td>
                     </tr>
                   </tfoot>
                 </table>

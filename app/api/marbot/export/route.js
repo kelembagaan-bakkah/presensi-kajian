@@ -1,8 +1,10 @@
 import ExcelJS from "exceljs";
 import { configured, gasGet } from "../../../../lib/gas";
+import { buatRekapWorkbook, jamTeks, xlsxHeaders } from "../../../../lib/rekapExcel";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
 
 const fail = (message, status) => Response.json({ ok: false, error: message }, { status });
 const jam = (j) => String(j).replace(":", ".");
@@ -32,10 +34,44 @@ function title(ws, cols, text, sub) {
   ws.getCell(2, 1).font = { color: { argb: "FF46604F" } };
 }
 
-/** GET /api/marbot/export?tanggal=yyyy-mm-dd -> .xlsx dengan sheet Ringkasan dan Detail */
+/** Rekap rentang tanggal: sheet Rincian, Rekap Bulanan (hari hadir), dan Waktu per Bulan (jam). */
+async function exportRekap(dari, sampai) {
+  let data;
+  try {
+    data = await gasGet({ action: "marbot_rekap", dari, sampai });
+  } catch {
+    return fail("Tidak dapat mengambil data dari spreadsheet.", 502);
+  }
+  if (!data.ok) return fail(data.error || "Rekap belum bisa dimuat.", data.busy ? 503 : 502);
+  const menit = (m) => `${Math.round(m || 0)}`;
+  const buffer = await buatRekapWorkbook(data, {
+    judul: "presensi marbot masjid",
+    orang: "Marbot",
+    denom: "Hari presensi",
+    menit: true,
+    catatan: `Hadir = ada minimal satu sesi pada tanggal itu. Waktu per hari dibatasi maksimal ${data.maksMenit} menit.`,
+    kolom: [
+      { header: "Sesi", width: 9, val: (v) => `${v}/${data.jadwalCount}` },
+      { header: "Menit dihitung", width: 15, val: (v) => Number(menit(v)) },
+      { header: "Masuk pertama", width: 14, val: (v) => jamTeks(v) },
+      { header: "Keluar terakhir", width: 14, val: (v) => jamTeks(v) },
+    ],
+  });
+  return new Response(buffer, { headers: xlsxHeaders(`rekap-presensi-marbot-${dari}_${sampai}.xlsx`) });
+}
+
+/** GET /api/marbot/export?tanggal=yyyy-mm-dd -> .xlsx dengan sheet Ringkasan dan Detail
+ *  GET /api/marbot/export?dari=yyyy-mm-dd&sampai=yyyy-mm-dd -> .xlsx rekap semua marbot pada rentang tanggal */
 export async function GET(request) {
   if (!configured()) return fail("Server belum dikonfigurasi (GAS_URL / API_KEY).", 500);
-  const tanggal = new URL(request.url).searchParams.get("tanggal") || "";
+  const sp = new URL(request.url).searchParams;
+  if (sp.get("dari") || sp.get("sampai")) {
+    const dari = sp.get("dari") || "";
+    const sampai = sp.get("sampai") || "";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dari) || !/^\d{4}-\d{2}-\d{2}$/.test(sampai)) return fail("Rentang tanggal tidak valid.", 400);
+    return exportRekap(dari, sampai);
+  }
+  const tanggal = sp.get("tanggal") || "";
   if (!/^\d{4}-\d{2}-\d{2}$/.test(tanggal)) return fail("Tanggal tidak valid.", 400);
 
   let data;

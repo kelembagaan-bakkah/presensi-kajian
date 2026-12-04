@@ -2,13 +2,31 @@
 
 import { useEffect, useState } from "react";
 import { fmtJam } from "../lib/marbot";
+import RekapPresensi, { fmtDurasi, jamOrDash } from "./RekapPresensi";
 
 const PER_PAGE = 10;
+
+const CFG_MARBOT = {
+  api: "/api/marbot",
+  export: "/api/marbot/export",
+  orang: "marbot",
+  hariKajian: "hari presensi",
+  satuanTotal: "hari",
+  penjelasan: "Jumlah hari hadir dan total waktu per marbot pada tiap bulan. Waktu per hari dibatasi maksimal harian.",
+  kolom: [
+    { label: "Sesi", fmt: (v, data) => `${v}/${data.jadwalCount}` },
+    { label: "Waktu", fmt: (v) => fmtDurasi(v) },
+    { label: "Masuk", fmt: jamOrDash },
+    { label: "Keluar", fmt: jamOrDash },
+  ],
+  presets: "harian",
+};
 
 export default function RiwayatMarbot({
   tanggal, today, onTanggal, state, rows, error, jadwal, totalMenit, onRefresh,
 }) {
   const [page, setPage] = useState(1);
+  const [mode, setMode] = useState("harian"); // harian | rekap
   useEffect(() => setPage(1), [tanggal]);
 
   const total = rows.length;
@@ -21,7 +39,23 @@ export default function RiwayatMarbot({
 
   return (
     <section className="panel history" aria-labelledby="riwayat-marbot">
-      <div className="history-head">
+      <div className="seg" role="tablist" aria-label="Tampilan riwayat">
+        <button type="button" role="tab" aria-selected={mode === "harian"} className={mode === "harian" ? "on" : ""} onClick={() => setMode("harian")}>
+          Harian
+        </button>
+        <button type="button" role="tab" aria-selected={mode === "rekap"} className={mode === "rekap" ? "on" : ""} onClick={() => setMode("rekap")}>
+          Rekap
+        </button>
+      </div>
+
+      {mode === "rekap" && (
+        <>
+          <h2 id="riwayat-marbot">Rekap presensi marbot</h2>
+          {today ? <RekapPresensi today={today} cfg={CFG_MARBOT} /> : <p className="empty">Memuat…</p>}
+        </>
+      )}
+
+      {mode === "harian" && <div className="history-head">
         <div>
           <h2 id="riwayat-marbot">Riwayat presensi marbot</h2>
           <p className="caption">
@@ -44,18 +78,18 @@ export default function RiwayatMarbot({
             <button type="button" className="ghost small solid" disabled>Excel</button>
           )}
         </div>
-      </div>
+      </div>}
 
-      {state === "loading" && !total && <p className="empty">Memuat riwayat…</p>}
-      {state === "error" && (
+      {mode === "harian" && state === "loading" && !total && <p className="empty">Memuat riwayat…</p>}
+      {mode === "harian" && state === "error" && (
         <div className="notice err" role="alert">
           <strong>Riwayat belum termuat</strong>
           <p>{error}</p>
         </div>
       )}
-      {state === "ready" && total === 0 && <p className="empty">Belum ada data marbot.</p>}
+      {mode === "harian" && state === "ready" && total === 0 && <p className="empty">Belum ada data marbot.</p>}
 
-      {total > 0 && (
+      {mode === "harian" && total > 0 && (
         <ul className="hist-list">
           {view.map((r) => (
             <li key={r.id}>
@@ -93,7 +127,7 @@ export default function RiwayatMarbot({
         </ul>
       )}
 
-      {total > PER_PAGE && (
+      {mode === "harian" && total > PER_PAGE && (
         <nav className="pager" aria-label="Halaman riwayat">
           <button type="button" className="ghost small" onClick={() => setPage(cur - 1)} disabled={cur <= 1}>
             Sebelumnya

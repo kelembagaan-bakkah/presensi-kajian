@@ -3,8 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Hero from "../../components/Hero";
 import LokasiCard from "../../components/LokasiCard";
+import RekapKajianBulanan from "../../components/RekapKajianBulanan";
 import useLokasi, { formatDistance } from "../../lib/useLokasi";
-import { fmtDate, fmtTime, menitHariIni } from "../../lib/waktu";
+import { fmtDate, fmtIso, fmtTime, menitHariIni } from "../../lib/waktu";
 
 const JENIS = [
   { value: "Mulai", hint: "Awal kajian" },
@@ -103,6 +104,7 @@ export default function Page() {
   const tutup = cfg?.kbTutup || "14:30";
   const rentang = `${tampilJam(buka)} sampai ${tampilJam(tutup)} WITA`;
   const menit = now ? Math.floor(menitHariIni(now)) : null;
+  const hariIni = now ? fmtIso.format(now) : ""; // yyyy-mm-dd WITA
   const jendela =
     menit === null || !cfg ? "unknown" : menit < toMenit(buka) ? "belum" : menit >= toMenit(tutup) ? "tutup" : "buka";
 
@@ -313,6 +315,10 @@ export default function Page() {
           </section>
         </div>
       )}
+
+      <div className="below">
+        <RekapKajianBulanan today={hariIni} />
+      </div>
 
       <footer>
         Lokasi Anda hanya dibaca saat halaman ini terbuka, untuk memastikan Anda berada di area kajian.

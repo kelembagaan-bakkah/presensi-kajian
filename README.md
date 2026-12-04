@@ -98,6 +98,13 @@ Di halaman utama, bagian **Riwayat presensi** punya dua tab: **Harian** (tampila
 - Tombol **Excel** mengunduh `rekap-presensi-<dari>_<sampai>.xlsx` dengan dua sheet: **Rincian** (satu baris per pegawai per tanggal) dan **Rekap Bulanan** (jumlah hadir per bulan, total dihitung dengan rumus SUM).
 - Data dibaca lewat aksi `rekap` di Apps Script (tanpa lock, cache 30 detik) sehingga tidak mengganggu presensi yang sedang berlangsung.
 
+### Rekap serupa untuk marbot dan kajian bulanan
+
+- **Presensi marbot** (`/marbot`): bagian Riwayat punya tab **Harian** dan **Rekap**. Rincian per marbot per tanggal berisi Sesi (mis. 3/4), Waktu (menit dihitung, dibatasi maksimal harian), jam Masuk pertama, dan jam Keluar terakhir. Di akhir kartu dan di tabel penutup ada jumlah hari hadir dan total waktu per bulan. Excel berisi tiga sheet: **Rincian**, **Rekap Bulanan** (hari hadir), **Waktu per Bulan** (jam). Sesi yang lupa keluar diproses lebih dulu seperti pada riwayat harian.
+- **Kajian bulanan** (`/kajian-bulanan`): panel **Rekap presensi kajian bulanan** di bagian bawah halaman, bawaan Januari sampai hari ini (tombol cepat: Tahun ini, Tahun lalu, 6 bulan, 3 bulan). Rincian per peserta berisi tanggal beserta jam Mulai dan Selesai. Jumlah hadir per bulan bernilai 1 bila peserta presensi pada bulan itu, dibandingkan dengan jumlah bulan yang kajiannya terlaksana. Excel berisi sheet **Rincian** dan **Rekap Bulanan**.
+- Aksi Apps Script baru: `marbot_rekap` dan `kb_rekap` (tanpa lock, cache 30 detik). Rentang tanggal maksimal 1 tahun.
+- Catatan privasi: rekap menampilkan nama dan kehadiran semua peserta kepada siapa saja yang memiliki tautan halaman, sama seperti riwayat kajian pegawai dan marbot. Halaman kajian bulanan sebelumnya tidak menampilkan daftar nama, jadi pertimbangkan membatasi akses halaman bila itu tidak diinginkan.
+
 ## Presensi kajian bulanan (halaman `/kajian-bulanan`)
 
 Presensi untuk kajian yang diadakan sebulan sekali. Pesertanya adalah sheet **Pegawai1**, bukan sheet Pegawai.
@@ -130,7 +137,7 @@ Apps Script membatasi sekitar 30 eksekusi bersamaan; di atas itu Google mengemba
 
 ## Memperbarui dari versi sebelumnya
 
-Update kajian bulanan jam 12.30 sampai 14.30 dengan Mulai/Selesai, perbaikan trafik tinggi, dan rekap rentang tanggal: tempel `gas/Code.gs` terbaru, jalankan `setup()` (menambah kunci Config `kbBuka`, `kbTutup`, kolom `Jenis` di respon-kajian-bulanan, dan pemicu rekap per menit; data lama aman; setujui izin pemicu bila diminta), lalu **Deploy > Manage deployments > Edit > New version** sebelum men-deploy Next.js.
+Update kajian bulanan jam 12.30 sampai 14.30 dengan Mulai/Selesai, perbaikan trafik tinggi, dan rekap rentang tanggal (pegawai, marbot, kajian bulanan): tempel `gas/Code.gs` terbaru, jalankan `setup()` (menambah kunci Config `kbBuka`, `kbTutup`, kolom `Jenis` di respon-kajian-bulanan, dan pemicu rekap per menit; data lama aman; setujui izin pemicu bila diminta), lalu **Deploy > Manage deployments > Edit > New version** sebelum men-deploy Next.js.
 
 1. Ganti isi Apps Script dengan `gas/Code.gs` terbaru, lalu jalankan `setup()` sekali lagi. Fungsi ini menambah kunci Config baru, membuat sheet Marbot, JadwalMarbot, dan PresensiMarbot, serta mengubah `maxAkurasi` dari 50 menjadi 100 bila masih nilai lama. Data yang sudah ada tidak dihapus.
    `setup()` menulis ulang sheet **JadwalMarbot** dengan jadwal bawaan di atas satu kali setiap jadwal bawaan diganti versi (termasuk pada pembaruan ini). Perubahan jadwal yang Anda buat manual di sheet itu akan tertimpa saat itu, jadi catat dulu bila perlu; setelahnya `setup()` tidak menimpa lagi. Kunci `marbotMaksJam` ditambahkan otomatis ke sheet Config. Sheet **PresensiMarbot** hanya diubah header-nya (kolom G menjadi `Kegiatan`, kolom O `Shift`, dan kolom P sampai T untuk data keluar ditambahkan); data presensi lama tetap ada. Kolom U (`Status Keluar`) ditambahkan. Kunci `marbotKeluarSetelahMenit` ditambahkan ke Config; bila nilainya masih 60 dari versi sebelumnya, `setup()` mengubahnya menjadi 5. Kunci `marbotKeluarWajib` dari versi sebelumnya tidak dipakai lagi dan boleh dihapus. Setelah itu jalankan `bangunUlangRekapMarbot` bila ingin menyusun ulang sheet rekap.

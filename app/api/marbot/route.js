@@ -7,12 +7,23 @@ export const maxDuration = 30;
 const notConfigured = () =>
   NextResponse.json({ ok: false, error: "Server belum dikonfigurasi (GAS_URL / API_KEY)." }, { status: 500 });
 
-/** GET /api/marbot                                    -> lokasi, daftar marbot, jadwal sesi
+/** GET /api/marbot?action=rekap&dari=yyyy-mm-dd&sampai=yyyy-mm-dd -> rekap semua marbot pada rentang tanggal
+ *  GET /api/marbot                                    -> lokasi, daftar marbot, jadwal sesi
  *  GET /api/marbot?action=riwayat&tanggal=yyyy-mm-dd  -> riwayat presensi marbot per tanggal */
 export async function GET(request) {
   if (!configured()) return notConfigured();
   try {
     const sp = new URL(request.url).searchParams;
+    if (sp.get("action") === "rekap") {
+      const dari = sp.get("dari") || "";
+      const sampai = sp.get("sampai") || "";
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dari) || !/^\d{4}-\d{2}-\d{2}$/.test(sampai)) {
+        return NextResponse.json({ ok: false, error: "Rentang tanggal tidak valid." }, { status: 400 });
+      }
+      const data = await gasGet({ action: "marbot_rekap", dari, sampai });
+      const headers = data.ok ? { "Cache-Control": "public, s-maxage=20, stale-while-revalidate=40" } : {};
+      return gasResponse(NextResponse, data, 400, headers);
+    }
     const isRiwayat = sp.get("action") === "riwayat";
     const params = { action: isRiwayat ? "marbot_riwayat" : "marbot_init" };
     const tanggal = sp.get("tanggal") || "";
