@@ -87,6 +87,17 @@ Keluar:
 
 Pencarian nama dibatasi 10 percobaan PIN yang tidak cocok per 10 menit per alamat IP, supaya PIN tidak bisa ditebak untuk mengetahui nama. Hanya PIN dengan panjang yang dipakai pegawai yang dihitung sebagai percobaan. Bila banyak pegawai memakai Wi-Fi yang sama, batas ini dihitung bersama untuk IP tersebut.
 
+## Rekap presensi pegawai (bagian Riwayat, tab Rekap)
+
+Di halaman utama, bagian **Riwayat presensi** punya dua tab: **Harian** (tampilan lama per tanggal) dan **Rekap**.
+
+- Pilih rentang tanggal lewat **Dari** dan **Sampai** lalu **Tampilkan**, atau pakai tombol cepat: Bulan ini, Bulan lalu, 3 bulan, Tahun ini. Rentang maksimal 1 tahun. Nama bisa dicari lewat kotak pencarian.
+- Setiap pegawai tampil sebagai kartu (10 per halaman) berisi rincian per tanggal: jam **Mulai** dan **Selesai**. Di akhir kartu ada **jumlah hadir per bulan** (hadir dari jumlah hari kajian pada bulan itu) dan **Total hadir**. Tombol **Tutup semua / Buka semua** melipat atau membuka kartu.
+- Di akhir halaman ada tabel **Jumlah hadir per bulan** untuk semua pegawai: baris per pegawai, kolom per bulan, kolom Total, baris **Hari kajian** di atas dan baris **Jumlah hadir** di bawah.
+- **Hadir** berarti pegawai punya minimal satu presensi (Mulai atau Selesai) pada tanggal itu. **Hari kajian** berarti tanggal yang ada pegawai yang presensi. Pegawai yang tidak presensi sama sekali tetap tampil dengan total 0.
+- Tombol **Excel** mengunduh `rekap-presensi-<dari>_<sampai>.xlsx` dengan dua sheet: **Rincian** (satu baris per pegawai per tanggal) dan **Rekap Bulanan** (jumlah hadir per bulan, total dihitung dengan rumus SUM).
+- Data dibaca lewat aksi `rekap` di Apps Script (tanpa lock, cache 30 detik) sehingga tidak mengganggu presensi yang sedang berlangsung.
+
 ## Presensi kajian bulanan (halaman `/kajian-bulanan`)
 
 Presensi untuk kajian yang diadakan sebulan sekali. Pesertanya adalah sheet **Pegawai1**, bukan sheet Pegawai.
@@ -119,7 +130,7 @@ Apps Script membatasi sekitar 30 eksekusi bersamaan; di atas itu Google mengemba
 
 ## Memperbarui dari versi sebelumnya
 
-Update kajian bulanan jam 12.30 sampai 14.30 dengan Mulai/Selesai serta perbaikan trafik tinggi: tempel `gas/Code.gs` terbaru, jalankan `setup()` (menambah kunci Config `kbBuka`, `kbTutup`, kolom `Jenis` di respon-kajian-bulanan, dan pemicu rekap per menit; data lama aman; setujui izin pemicu bila diminta), lalu **Deploy > Manage deployments > Edit > New version** sebelum men-deploy Next.js.
+Update kajian bulanan jam 12.30 sampai 14.30 dengan Mulai/Selesai, perbaikan trafik tinggi, dan rekap rentang tanggal: tempel `gas/Code.gs` terbaru, jalankan `setup()` (menambah kunci Config `kbBuka`, `kbTutup`, kolom `Jenis` di respon-kajian-bulanan, dan pemicu rekap per menit; data lama aman; setujui izin pemicu bila diminta), lalu **Deploy > Manage deployments > Edit > New version** sebelum men-deploy Next.js.
 
 1. Ganti isi Apps Script dengan `gas/Code.gs` terbaru, lalu jalankan `setup()` sekali lagi. Fungsi ini menambah kunci Config baru, membuat sheet Marbot, JadwalMarbot, dan PresensiMarbot, serta mengubah `maxAkurasi` dari 50 menjadi 100 bila masih nilai lama. Data yang sudah ada tidak dihapus.
    `setup()` menulis ulang sheet **JadwalMarbot** dengan jadwal bawaan di atas satu kali setiap jadwal bawaan diganti versi (termasuk pada pembaruan ini). Perubahan jadwal yang Anda buat manual di sheet itu akan tertimpa saat itu, jadi catat dulu bila perlu; setelahnya `setup()` tidak menimpa lagi. Kunci `marbotMaksJam` ditambahkan otomatis ke sheet Config. Sheet **PresensiMarbot** hanya diubah header-nya (kolom G menjadi `Kegiatan`, kolom O `Shift`, dan kolom P sampai T untuk data keluar ditambahkan); data presensi lama tetap ada. Kolom U (`Status Keluar`) ditambahkan. Kunci `marbotKeluarSetelahMenit` ditambahkan ke Config; bila nilainya masih 60 dari versi sebelumnya, `setup()` mengubahnya menjadi 5. Kunci `marbotKeluarWajib` dari versi sebelumnya tidak dipakai lagi dan boleh dihapus. Setelah itu jalankan `bangunUlangRekapMarbot` bila ingin menyusun ulang sheet rekap.

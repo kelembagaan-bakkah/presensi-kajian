@@ -107,6 +107,8 @@ function doGet(e) {
       return json_({ ok: true, tanggal: tanggal, rows: cached_('riw_' + tanggal, 30, function () { return riwayat_(tanggal); }) });
     }
 
+    if (p.action === 'rekap') return json_(rekapRentang_(String(p.dari || ''), String(p.sampai || '')));
+
     if (p.action === 'marbot_init') return json_(marbotInit_());
     if (p.action === 'kb_init') return json_(kbInit_());
 
@@ -274,6 +276,79 @@ function riwayat_(tanggal) {
   });
   return order.map(function (id) { return map[id]; }).sort(function (a, b) {
     return (a.mulai || '99:99').localeCompare(b.mulai || '99:99') || a.nama.localeCompare(b.nama);
+  });
+}
+
+/**
+ * Rekap presensi kajian pegawai untuk rentang tanggal (WITA), semua pegawai.
+ * Satu tanggal dihitung hadir bila pegawai punya minimal satu presensi (Mulai atau Selesai) pada tanggal itu.
+ * Hasil: bulan (semua bulan dalam rentang), hariPerBulan (jumlah tanggal kajian terlaksana per bulan, yaitu ada
+ * yang presensi), dan pegawai: [{ id, nama, jabatan, hari: [[tanggal, mulai, selesai]], perBulan: { yyyy-MM: n }, total }].
+ * Pegawai tanpa presensi pada rentang tetap ditampilkan dengan total 0. Dibaca saja, tanpa lock.
+ */
+function rekapRentang_(dari, sampai) {
+  const re = /^\d{4}-\d{2}-\d{2}$/;
+  if (!re.test(dari) || !re.test(sampai)) throw new Error('Rentang tanggal tidak valid.');
+  if (dari > sampai) throw new Error('Tanggal awal harus sebelum atau sama dengan tanggal akhir.');
+  const selisihHari = (Date.parse(sampai + 'T00:00:00Z') - Date.parse(dari + 'T00:00:00Z')) / 86400000;
+  if (!isFinite(selisihHari) || selisihHari > 366) throw new Error('Rentang tanggal maksimal 1 tahun.');
+
+  return cached_('rkp_' + dari + '_' + sampai, 30, function () {
+    const sh = sheet_(SHEET.PRESENSI);
+    const last = sh.getLastRow();
+    const vals = last < 2 ? [] : sh.getRange(2, 2, last - 1, 6).getValues(); // B..G: Tanggal, Jam, ID, Nama, Jabatan, Jenis
+
+    const peg = {}, urut = [];
+    bacaPegawai_().forEach(function (x) {
+      peg[x.id] = { id: x.id, nama: x.nama, jabatan: x.jabatan, h: {} };
+      urut.push(x.id);
+    });
+    const tanggalSet = {};
+    vals.forEach(function (r) {
+      const tgl = text_(r[0], 'yyyy-MM-dd');
+      if (tgl < dari || tgl > sampai) return;
+      const id = String(r[2]).trim();
+      if (!peg[id]) { // pernah presensi tetapi sudah tidak ada di sheet Pegawai
+        peg[id] = { id: id, nama: String(r[3]), jabatan: String(r[4] || ''), h: {} };
+        urut.push(id);
+      }
+      tanggalSet[tgl] = true;
+      const e = peg[id].h[tgl] || (peg[id].h[tgl] = { mulai: '', selesai: '' });
+      const jam = text_(r[1], 'HH:mm:ss').slice(0, 5);
+      const jenis = String(r[5]);
+      if (jenis === 'Mulai' && !e.mulai) e.mulai = jam;
+      if (jenis === 'Selesai' && !e.selesai) e.selesai = jam;
+    });
+
+    // Semua bulan dalam rentang, termasuk yang belum ada presensinya
+    const bulan = [];
+    var y = Number(dari.slice(0, 4)), m = Number(dari.slice(5, 7));
+    const yE = Number(sampai.slice(0, 4)), mE = Number(sampai.slice(5, 7));
+    while (y < yE || (y === yE && m <= mE)) {
+      bulan.push(y + '-' + (m < 10 ? '0' : '') + m);
+      if (++m > 12) { m = 1; y++; }
+    }
+    const hariPerBulan = {};
+    bulan.forEach(function (b) { hariPerBulan[b] = 0; });
+    Object.keys(tanggalSet).forEach(function (t) { hariPerBulan[t.slice(0, 7)]++; });
+
+    const pegawai = urut.map(function (id) {
+      const x = peg[id];
+      const tgls = Object.keys(x.h).sort();
+      const perBulan = {};
+      bulan.forEach(function (b) { perBulan[b] = 0; });
+      tgls.forEach(function (t) { perBulan[t.slice(0, 7)]++; });
+      return {
+        id: x.id, nama: x.nama, jabatan: x.jabatan,
+        hari: tgls.map(function (t) { return [t, x.h[t].mulai, x.h[t].selesai]; }),
+        perBulan: perBulan, total: tgls.length,
+      };
+    }).sort(function (a, b) { return a.nama.localeCompare(b.nama); });
+
+    return {
+      ok: true, dari: dari, sampai: sampai, bulan: bulan, hariPerBulan: hariPerBulan,
+      hariKajian: Object.keys(tanggalSet).length, pegawai: pegawai,
+    };
   });
 }
 

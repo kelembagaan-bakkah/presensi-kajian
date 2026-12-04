@@ -1,12 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import RekapPresensi from "./RekapPresensi";
 
 const PER_PAGE = 10;
 const fmtJam = (j) => (j ? j.replace(":", ".") : "");
 
 export default function Riwayat({ tanggal, today, onTanggal, state, rows, error, onRefresh }) {
   const [page, setPage] = useState(1);
+  const [mode, setMode] = useState("harian"); // harian | rekap
 
   useEffect(() => setPage(1), [tanggal]);
 
@@ -20,7 +22,23 @@ export default function Riwayat({ tanggal, today, onTanggal, state, rows, error,
 
   return (
     <section className="panel history" aria-labelledby="riwayat-judul">
-      <div className="history-head">
+      <div className="seg" role="tablist" aria-label="Tampilan riwayat">
+        <button type="button" role="tab" aria-selected={mode === "harian"} className={mode === "harian" ? "on" : ""} onClick={() => setMode("harian")}>
+          Harian
+        </button>
+        <button type="button" role="tab" aria-selected={mode === "rekap"} className={mode === "rekap" ? "on" : ""} onClick={() => setMode("rekap")}>
+          Rekap
+        </button>
+      </div>
+
+      {mode === "rekap" && (
+        <>
+          <h2 id="riwayat-judul">Rekap presensi pegawai</h2>
+          {today ? <RekapPresensi today={today} /> : <p className="empty">Memuat…</p>}
+        </>
+      )}
+
+      {mode === "harian" && <div className="history-head">
         <div>
           <h2 id="riwayat-judul">Riwayat presensi</h2>
           <p className="caption">
@@ -51,20 +69,20 @@ export default function Riwayat({ tanggal, today, onTanggal, state, rows, error,
             </button>
           )}
         </div>
-      </div>
+      </div>}
 
-      {state === "loading" && !total && <p className="empty">Memuat riwayat…</p>}
-      {state === "error" && (
+      {mode === "harian" && state === "loading" && !total && <p className="empty">Memuat riwayat…</p>}
+      {mode === "harian" && state === "error" && (
         <div className="notice err" role="alert">
           <strong>Riwayat belum termuat</strong>
           <p>{error}</p>
         </div>
       )}
-      {state === "ready" && total === 0 && (
+      {mode === "harian" && state === "ready" && total === 0 && (
         <p className="empty">Belum ada presensi pada tanggal ini.</p>
       )}
 
-      {total > 0 && (
+      {mode === "harian" && total > 0 && (
         <ul className="hist-list">
           {view.map((r) => (
             <li key={r.id}>
@@ -90,7 +108,7 @@ export default function Riwayat({ tanggal, today, onTanggal, state, rows, error,
         </ul>
       )}
 
-      {total > PER_PAGE && (
+      {mode === "harian" && total > PER_PAGE && (
         <nav className="pager" aria-label="Halaman riwayat">
           <button
             type="button"
